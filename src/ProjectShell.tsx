@@ -5,6 +5,7 @@ import PlanChat from "./PlanChat";
 import ArchitectureView from "./ArchitectureView";
 import SpecViewer from "./SpecViewer";
 import SpecProposal from "./proposals/SpecProposal";
+import { PROPOSAL_REJECT_MESSAGE } from "./proposals/reject";
 import TasksSection from "./TasksSection";
 import {
   decidePlanProposal,
@@ -21,8 +22,6 @@ import type { Workspace } from "./ipc/types/Workspace";
 
 /** The message the "Sync tasks" action posts to the plan chat (R4/R6). */
 const TASKS_SYNC_MESSAGE = "/specloop:tasks-sync";
-/** The rejection reason handed to the agent (design.md → Spec proposal). */
-const PROPOSAL_REJECT_MESSAGE = "The user rejected this spec edit.";
 
 /** Plan sub-tabs (prototype S2 subnav). Chat is R2; Spec is R3; Architecture is R5. */
 const PLAN_TABS = [

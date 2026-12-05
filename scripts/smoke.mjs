@@ -1,24 +1,36 @@
-// Smoke test (R2, design.md §Validation): start the REAL agent sidecar with the
-// REAL `claude` for one short Plan exchange in a throwaway workspace. Not part of
-// `pnpm test:all` (it needs a working `claude` and network); run with
+// Smoke test (R2/R4/R9, design.md §Validation, ADR-012): start the REAL agent
+// sidecar with the REAL `claude` and drive three short exchanges in a throwaway
+// workspace over the real wire protocol (JSON-line Envelopes over stdio). Not part
+// of `pnpm test:all` (it needs a working `claude` and network); run it with
 // `pnpm test:smoke`.
 //
-// It talks the real wire protocol to the built sidecar (`sidecar/dist/index.js`)
-// over stdio: waits for `ready`, sends one `chat`, and asserts it streams back at
-// least one `chat_delta` and a final `chat_done` carrying an SDK session id.
+// The sidecar's canUseTool paths (plan turn, AskUserQuestion, spec-edit approval)
+// were otherwise only exercised against recorded/fake streams; this is the one
+// check that they behave against the real SDK. The three exchanges:
+//   A. plan       — one chat; expect ≥1 chat_delta and a chat_done with a session id.
+//   B. question   — a prompt that makes the agent call AskUserQuestion; expect a
+//                   `question`, answer it, and the turn ends with chat_done.
+//   C. proposal   — a prompt that makes the agent Edit docs/spec.md; expect a
+//                   `spec_proposal` with the right path/before/after; reject it and
+//                   assert docs/spec.md is byte-for-byte unchanged.
+//
+// Every envelope the sidecar emits during an exchange is appended to
+// `<workspace>/files/<name>.jsonl`; on failure the path is printed so the raw
+// stream can be inspected.
 
-import { spawn } from "node:child_process";
+import { spawn, execSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const sidecarEntry = join(repoRoot, "sidecar", "dist", "index.js");
 const PROTOCOL_VERSION = 1;
-const TIMEOUT_MS = 120_000;
+const TIMEOUT_MS = 120_000; // per exchange
+
+const SPEC_BEFORE = "# Spec\n\n## R1\n\nThe app greets the user.\n";
 
 function resolveClaude() {
   try {
@@ -31,14 +43,16 @@ function resolveClaude() {
 function makeWorkspace() {
   const dir = mkdtempSync(join(tmpdir(), "specloop-smoke-"));
   mkdirSync(join(dir, "docs"), { recursive: true });
-  // A minimal workspace so the agent has a cwd and a file to look at.
+  mkdirSync(join(dir, "files"), { recursive: true });
+  // A minimal workspace so the agent has a cwd and a spec to look at / edit.
   writeFileSync(join(dir, "CLAUDE.md"), "# Smoke test workspace\n");
-  writeFileSync(join(dir, "docs", "spec.md"), "# Spec\n\n(empty)\n");
+  writeFileSync(join(dir, "docs", "spec.md"), SPEC_BEFORE);
   return dir;
 }
 
-function fail(message) {
+function fail(message, recordPath) {
   console.error(`smoke: FAIL — ${message}`);
+  if (recordPath) console.error(`smoke: raw stream at ${recordPath}`);
   process.exit(1);
 }
 
@@ -47,67 +61,152 @@ async function main() {
   if (!claude) fail("`claude` is not on PATH; install it to run the smoke test");
 
   const cwd = makeWorkspace();
+  const session = cwd; // one session (project path) for the whole run
   console.log(`smoke: workspace ${cwd}`);
   console.log(`smoke: claude ${claude}`);
 
-  const child = spawn(process.execPath, [sidecarEntry], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  const child = spawn(process.execPath, [sidecarEntry], { stdio: ["pipe", "pipe", "inherit"] });
+  const send = (env) => child.stdin.write(JSON.stringify(env) + "\n");
 
-  let deltas = 0;
-  let doneSessionId = null;
-  let errored = null;
-
+  // Route every inbound envelope to the active exchange's line handler. One
+  // exchange runs at a time, sequenced by awaiting each runExchange() below.
+  let onLine = () => {};
   const rl = createInterface({ input: child.stdout });
-  const finished = new Promise((resolve) => {
-    rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) return;
-      let env;
-      try {
-        env = JSON.parse(trimmed);
-      } catch {
-        return;
-      }
-      if (env.type === "ready") {
-        // Send one chat turn to the real agent.
-        const chat = {
-          v: PROTOCOL_VERSION,
-          id: "smoke-1",
-          session: cwd,
-          type: "chat",
-          payload: {
-            text: "Reply with exactly the word: pong. Do not use any tools.",
-            cwd,
-            claude_path: claude,
-            resume: null,
-          },
-        };
-        child.stdin.write(JSON.stringify(chat) + "\n");
-      } else if (env.type === "chat_delta") {
-        deltas += 1;
-      } else if (env.type === "chat_done") {
-        doneSessionId = env.payload.session_id;
-        resolve();
-      } else if (env.type === "error") {
-        errored = env.payload.message;
-        resolve();
-      }
-    });
+  let ready;
+  const readyPromise = new Promise((resolve) => (ready = resolve));
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return;
+    let env;
+    try {
+      env = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (env.type === "ready") {
+      ready();
+      return;
+    }
+    onLine(env);
   });
 
-  const timer = setTimeout(() => fail(`no chat_done within ${TIMEOUT_MS / 1000}s`), TIMEOUT_MS);
-  await finished;
-  clearTimeout(timer);
+  await readyPromise;
+
+  /**
+   * Run one exchange: send `chatText`, record every emitted envelope to
+   * files/<name>.jsonl, and let `onEnvelope(env, ctx)` react (answer a question,
+   * decide a proposal, …). Resolves with the recorded envelopes on `chat_done`
+   * or `error`. `id` correlates the chat with its question/answer/decision.
+   */
+  function runExchange(name, chatText, onEnvelope) {
+    const recordPath = join(cwd, "files", `${name}.jsonl`);
+    writeFileSync(recordPath, ""); // truncate
+    const envelopes = [];
+    const id = `smoke-${name}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(
+        () => fail(`${name}: no chat_done within ${TIMEOUT_MS / 1000}s`, recordPath),
+        TIMEOUT_MS,
+      );
+      onLine = (env) => {
+        if (env.session && env.session !== session) return;
+        appendFileSync(recordPath, JSON.stringify(env) + "\n");
+        envelopes.push(env);
+        onEnvelope?.(env, { id, send, session });
+        if (env.type === "chat_done" || env.type === "error") {
+          clearTimeout(timer);
+          onLine = () => {};
+          resolve({ envelopes, recordPath });
+        }
+      };
+      send({
+        v: PROTOCOL_VERSION,
+        id,
+        session,
+        type: "chat",
+        payload: { text: chatText, cwd, claude_path: claude, resume: null },
+      });
+    });
+  }
+
+  // ── Exchange A: a plain plan turn ──────────────────────────────────────────
+  const a = await runExchange("plan", "Reply with exactly the word: pong. Do not use any tools.");
+  const aErr = a.envelopes.find((e) => e.type === "error");
+  if (aErr) fail(`plan turn errored: ${aErr.payload.message}`, a.recordPath);
+  const aDeltas = a.envelopes.filter((e) => e.type === "chat_delta").length;
+  const aDone = a.envelopes.find((e) => e.type === "chat_done");
+  if (aDeltas === 0) fail("plan: no assistant text streamed (expected ≥1 chat_delta)", a.recordPath);
+  if (!aDone?.payload.session_id) fail("plan: chat_done carried no SDK session id", a.recordPath);
+  console.log(`smoke: A plan — ${aDeltas} delta(s), session ${aDone.payload.session_id}`);
+
+  // ── Exchange B: an answered AskUserQuestion ────────────────────────────────
+  let questionSeen = null;
+  const b = await runExchange(
+    "question",
+    "Use the AskUserQuestion tool to ask me whether to use TypeScript or JavaScript " +
+      "for a new project. Offer both as options. After I answer, reply with one short sentence.",
+    (env, ctx) => {
+      if (env.type !== "question") return;
+      questionSeen = env;
+      // Answer each question with its first option's label (SDK contract:
+      // answers keyed by the question text → selected label).
+      const answers = {};
+      for (const q of env.payload.questions) {
+        answers[q.question] = q.options[0]?.label ?? "yes";
+      }
+      ctx.send({ v: PROTOCOL_VERSION, id: ctx.id, session: ctx.session, type: "answer", payload: { answers } });
+    },
+  );
+  const bErr = b.envelopes.find((e) => e.type === "error");
+  if (bErr) fail(`question turn errored: ${bErr.payload.message}`, b.recordPath);
+  if (!questionSeen) fail("question: the agent never emitted an AskUserQuestion", b.recordPath);
+  if (!Array.isArray(questionSeen.payload.questions) || questionSeen.payload.questions.length === 0) {
+    fail("question: the `question` message carried no questions", b.recordPath);
+  }
+  if (!b.envelopes.find((e) => e.type === "chat_done")) {
+    fail("question: the turn did not end with chat_done after answering", b.recordPath);
+  }
+  console.log(`smoke: B question — answered ${questionSeen.payload.questions.length} question(s), chat_done`);
+
+  // ── Exchange C: a rejected spec edit ───────────────────────────────────────
+  let proposalSeen = null;
+  const c = await runExchange(
+    "proposal",
+    "Edit the file docs/spec.md: add a new section '## R2' with the line " +
+      "'The app says goodbye on exit.' Use the Edit tool on docs/spec.md.",
+    (env, ctx) => {
+      if (env.type !== "spec_proposal") return;
+      proposalSeen = env;
+      // Reject the edit (no message → the sidecar uses its REJECT_MESSAGE).
+      ctx.send({
+        v: PROTOCOL_VERSION,
+        id: ctx.id,
+        session: ctx.session,
+        type: "proposal_decision",
+        payload: { accept: false },
+      });
+    },
+  );
+  const cErr = c.envelopes.find((e) => e.type === "error");
+  if (cErr) fail(`proposal turn errored: ${cErr.payload.message}`, c.recordPath);
+  if (!proposalSeen) fail("proposal: the agent never proposed a spec edit", c.recordPath);
+  if (proposalSeen.payload.path !== "docs/spec.md") {
+    fail(`proposal: wrong path ${proposalSeen.payload.path} (expected docs/spec.md)`, c.recordPath);
+  }
+  if (proposalSeen.payload.before !== SPEC_BEFORE) {
+    fail("proposal: `before` did not match the spec on disk", c.recordPath);
+  }
+  if (typeof proposalSeen.payload.after !== "string" || proposalSeen.payload.after === proposalSeen.payload.before) {
+    fail("proposal: `after` was missing or identical to `before`", c.recordPath);
+  }
+  // The rejection must leave the file untouched.
+  const specNow = readFileSync(join(cwd, "docs", "spec.md"), "utf8");
+  if (specNow !== SPEC_BEFORE) fail("proposal: docs/spec.md changed despite the rejection", c.recordPath);
+  console.log("smoke: C proposal — rejected; docs/spec.md unchanged");
 
   child.kill();
   rmSync(cwd, { recursive: true, force: true });
-
-  if (errored) fail(`sidecar error: ${errored}`);
-  if (deltas === 0) fail("no assistant text streamed (expected at least one chat_delta)");
-  if (!doneSessionId) fail("chat_done carried no SDK session id (needed for resume)");
-
-  console.log(`smoke: PASS — ${deltas} delta(s), session ${doneSessionId}`);
+  console.log("smoke: PASS — plan, answered question, rejected spec edit");
   process.exit(0);
 }
 

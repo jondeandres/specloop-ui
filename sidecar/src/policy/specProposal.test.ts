@@ -53,8 +53,8 @@ describe("spec-proposal policy", () => {
   test("reject denies the held Edit with the message", async () => {
     const ctrl = createProposalController(() => {}, () => SPEC);
     const pending = ctrl.canUseTool("Edit", { file_path: "docs/spec.md", old_string: "line one", new_string: "ONE" });
-    ctrl.decide(false, "The user rejected this spec edit.");
-    await expect(pending).resolves.toEqual({ behavior: "deny", message: "The user rejected this spec edit." });
+    ctrl.decide(false, REJECT_MESSAGE);
+    await expect(pending).resolves.toEqual({ behavior: "deny", message: REJECT_MESSAGE });
   });
 
   test("an empty reject message falls back to the default", async () => {

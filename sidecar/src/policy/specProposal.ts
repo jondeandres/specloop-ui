@@ -22,8 +22,14 @@ import type { CanUseToolFn, PermissionResult } from "./questions.js";
 /** The spec file the policy guards, relative to the workspace `cwd`. */
 export const SPEC_PATH = "docs/spec.md";
 
-/** The rejection message handed to the agent (design.md → Spec proposal). */
-export const REJECT_MESSAGE = "The user rejected this spec edit.";
+/**
+ * The rejection message handed to the agent (design.md → Spec proposal, ADR-012):
+ * rejecting a spec edit tells the agent to stop touching the spec and ask the user.
+ * The frontend's reject call sends the same text (see src/ProjectShell.tsx and
+ * tests/contract/rejectMessage.test.ts).
+ */
+export const REJECT_MESSAGE =
+  "The user rejected this spec edit. Do not make further changes to docs/spec.md in this turn; ask the user how to proceed.";
 
 /** The message when a `Bash` write to the spec is refused (ADR-003). */
 export const BASH_DENY_MESSAGE =
