@@ -224,6 +224,7 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--sidepanel-w);
   height: 100%;
+  position: relative; /* anchors the S3 selection popover */
 }
 .doc {
   overflow: auto;
@@ -325,6 +326,75 @@ body {
   display: grid;
   align-content: start;
   gap: 10px;
+}
+
+/* S3 comments: highlighted spans in the doc, the selection popover, and the
+   margin cards. Token-only (raw-colour scan covers src/). */
+.doc mark {
+  background: var(--mark);
+  color: inherit;
+  border-bottom: 2px solid color-mix(in srgb, var(--st-waiting) 60%, transparent);
+  padding: 0 1px;
+  cursor: pointer;
+}
+.doc mark.on {
+  background: var(--mark-active);
+}
+.pop {
+  display: flex;
+  gap: var(--sp-1);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+  padding: var(--sp-1);
+  z-index: 5;
+}
+.cm {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 10px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.cm.on {
+  border-color: var(--st-waiting);
+  box-shadow: var(--shadow-sm);
+}
+.cm q {
+  display: block;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  border-left: 2px solid var(--border-strong);
+  padding-left: 6px;
+  margin-bottom: 6px;
+  quotes: none;
+}
+.cm .ft {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.cm .ft .sp {
+  flex: 1;
+}
+.cm.det {
+  border-style: dashed;
+}
+.cm .det-pill {
+  margin-bottom: 6px;
+}
+.cm textarea {
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+}
+.pop[data-pos] {
+  position: absolute;
 }
 
 /* S3 (and S2) empty state: a centred invitation into the chat. */

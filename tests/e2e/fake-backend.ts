@@ -13,6 +13,7 @@ import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 import type { ChatMessage } from "../../src/ipc/types/ChatMessage";
+import type { Comment } from "../../src/ipc/types/Comment";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
 import type { Theme } from "../../src/ipc/types/Theme";
@@ -192,6 +193,25 @@ let lastAnswer: { id: string; answers: Record<string, string> } | null = null;
 // `done`; the fake then suppresses that turn's `done` (the real backend's abort
 // ends the turn with no `chat_done`).
 let cancelled = false;
+
+// R3 (spec comments). Per-project comment list, standing in for the real SQLite
+// `comments` table (persisted in localStorage so a page reload re-reads them —
+// the UI-layer analogue of surviving an app restart). `commentSeq` assigns ids
+// like the autoincrement rowid.
+const COMMENTS_KEY = "specloop-fake-comments";
+type CommentStore = { comments: Record<string, Comment[]>; seq: number };
+let memComments: CommentStore = { comments: {}, seq: 0 };
+
+function loadComments(): CommentStore {
+  if (!hasLocalStorage()) return memComments;
+  const raw = globalThis.localStorage.getItem(COMMENTS_KEY);
+  return raw ? (JSON.parse(raw) as CommentStore) : { comments: {}, seq: 0 };
+}
+
+function saveComments(store: CommentStore): void {
+  memComments = store;
+  if (hasLocalStorage()) globalThis.localStorage.setItem(COMMENTS_KEY, JSON.stringify(store));
+}
 
 // R11: per-path workspace overrides. When set, `read_workspace` returns the
 // override instead of the fixture snapshot — this is how an e2e simulates the
@@ -406,6 +426,57 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return null;
     }
 
+    // Spec comments (task 019, R3). Mirrors `comments.rs`: list/add/update/delete
+    // keyed by project path, persisted (localStorage) so a reload re-reads them.
+    case "list_comments": {
+      const project = String(args?.project ?? "");
+      return loadComments().comments[project] ?? [];
+    }
+    case "add_comment": {
+      const project = String(args?.project ?? "");
+      const store = loadComments();
+      const comment: Comment = {
+        id: ++store.seq,
+        quote: String(args?.quote ?? ""),
+        heading_path: String(args?.headingPath ?? ""),
+        offset: Number(args?.offset ?? 0),
+        body: String(args?.body ?? ""),
+        at: "t",
+      };
+      store.comments[project] = [...(store.comments[project] ?? []), comment];
+      saveComments(store);
+      return comment;
+    }
+    case "update_comment": {
+      const id = Number(args?.id ?? 0);
+      const body = String(args?.body ?? "");
+      const store = loadComments();
+      let updated: Comment | null = null;
+      for (const project of Object.keys(store.comments)) {
+        store.comments[project] = store.comments[project].map((c) => {
+          if (c.id === id) {
+            updated = { ...c, body };
+            return updated;
+          }
+          return c;
+        });
+      }
+      saveComments(store);
+      return updated;
+    }
+    case "delete_comment": {
+      const id = Number(args?.id ?? 0);
+      const store = loadComments();
+      let removed = false;
+      for (const project of Object.keys(store.comments)) {
+        const kept = store.comments[project].filter((c) => c.id !== id);
+        if (kept.length < store.comments[project].length) removed = true;
+        store.comments[project] = kept;
+      }
+      saveComments(store);
+      return removed;
+    }
+
     // Dialog plugin: the folder picker. The e2e seeds the pick via
     // `setNextFolderPick`; `null` means the user cancelled.
     case "plugin:dialog|open":
@@ -557,6 +628,7 @@ export function resetFakeBackend(): void {
   saveRegistry([]);
   saveTheme("system");
   saveChat({ messages: {}, sessions: {} });
+  saveComments({ comments: {}, seq: 0 });
 }
 
 /**

@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod comments;
 pub mod init;
 pub mod protocol;
 pub mod supervisor;
@@ -486,6 +487,57 @@ fn answer_plan_chat(
     Ok(())
 }
 
+// --- Spec comments (R3) -----------------------------------------------------
+
+/// Every comment on a project's spec (R3), oldest first. The frontend re-anchors
+/// each by its quoted text against the current rendered spec and floats detached
+/// ones to the top.
+#[tauri::command]
+fn list_comments(
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> Result<Vec<comments::Comment>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    comments::list(&store, &project).map_err(|e| e.to_string())
+}
+
+/// Add a comment anchored to a span of the project's spec and return it (with its
+/// assigned id). The anchor fields (`quote`, `heading_path`, `offset`) come from
+/// the frontend's text selection (`src/comments/anchor.ts`).
+#[tauri::command]
+fn add_comment(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    quote: String,
+    heading_path: String,
+    offset: i32,
+    body: String,
+) -> Result<comments::Comment, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let now = now_iso8601();
+    comments::add(&store, &project, &quote, &heading_path, offset, &body, &now)
+        .map_err(|e| e.to_string())
+}
+
+/// Edit a comment's body. Returns the updated comment, or `None` if it was
+/// already deleted (the frontend then drops it from the margin).
+#[tauri::command]
+fn update_comment(
+    state: tauri::State<'_, AppState>,
+    id: i32,
+    body: String,
+) -> Result<Option<comments::Comment>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    comments::update_body(&store, id, &body).map_err(|e| e.to_string())
+}
+
+/// Delete a comment. Returns whether a row was removed.
+#[tauri::command]
+fn delete_comment(state: tauri::State<'_, AppState>, id: i32) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    comments::delete(&store, id).map_err(|e| e.to_string())
+}
+
 /// A short request/correlation id for an outgoing envelope. Monotonic per run;
 /// uniqueness within a process is enough (the id only correlates a reply).
 fn req_id() -> String {
@@ -571,7 +623,11 @@ pub fn run() {
             read_plan_chat,
             send_plan_chat,
             cancel_plan_chat,
-            answer_plan_chat
+            answer_plan_chat,
+            list_comments,
+            add_comment,
+            update_comment,
+            delete_comment
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

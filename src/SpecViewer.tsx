@@ -1,20 +1,24 @@
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { FileText, MessageSquare } from "lucide-react";
+
+import SpecComments from "./comments/SpecComments";
 
 /**
  * Spec viewer (R3, prototype S3). Renders `docs/spec.md` as formatted markdown
  * (GFM: tables, headings, lists, code) in a reading column (~68ch) beside a
- * 300px margin that will hold comments (task 019). When the spec is missing it
- * shows the S3 empty state inviting the user to start in the chat.
+ * 300px comment margin. When the spec is missing it shows the S3 empty state
+ * inviting the user to start in the chat; otherwise it delegates to
+ * `SpecComments`, which adds the text-selection comments (task 019).
  *
  * The markdown comes from the workspace read in ProjectShell, which refetches on
- * `workspace-changed`, so an external edit to docs/spec.md re-renders the view.
+ * `workspace-changed`, so an external edit to docs/spec.md re-renders the view
+ * and re-anchors (or detaches) the comments.
  */
 export default function SpecViewer({
+  project,
   specMarkdown,
   onGoToChat,
 }: {
+  project: string;
   specMarkdown: string | null;
   onGoToChat: () => void;
 }) {
@@ -39,13 +43,5 @@ export default function SpecViewer({
     );
   }
 
-  return (
-    <div className="spec">
-      <article className="doc" data-testid="spec-view">
-        <Markdown remarkPlugins={[remarkGfm]}>{specMarkdown}</Markdown>
-      </article>
-      {/* The 300px comment margin (S3). Empty until task 019 wires comments. */}
-      <aside className="margin" data-testid="comment-margin" aria-label="comments" />
-    </div>
-  );
+  return <SpecComments project={project} specMarkdown={specMarkdown} />;
 }

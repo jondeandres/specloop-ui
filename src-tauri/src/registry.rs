@@ -21,7 +21,8 @@ use crate::workspace::{read_workspace, LoopSignal};
 /// Current schema version. Bump and add a migration step when the schema changes.
 /// v2 adds the `settings` key/value table (tool-path overrides, ADR-007).
 /// v3 adds the plan-chat tables (`chat_messages`, `chat_sessions`), R2.
-const SCHEMA_VERSION: i64 = 3;
+/// v4 adds the `comments` table (spec comments), R3.
+const SCHEMA_VERSION: i64 = 4;
 
 /// One project in the registry, with the one-line status the list screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -153,6 +154,23 @@ impl Store {
                 "CREATE TABLE chat_sessions (
                     project    TEXT PRIMARY KEY NOT NULL,
                     session_id TEXT NOT NULL
+                )",
+                [],
+            )?;
+        }
+        if version < 4 {
+            // Spec comments (R3): one row per comment, keyed by project path, with
+            // its anchor (quote + heading + offset) and body. Added without
+            // touching earlier tables, so an upgrade keeps its rows.
+            self.conn.execute(
+                "CREATE TABLE comments (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project      TEXT NOT NULL,
+                    quote        TEXT NOT NULL,
+                    heading_path TEXT NOT NULL,
+                    offset       INTEGER NOT NULL,
+                    body         TEXT NOT NULL,
+                    at           TEXT NOT NULL
                 )",
                 [],
             )?;

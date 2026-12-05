@@ -130,6 +130,7 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
       }
       return (
         <SpecViewer
+          project={project.path}
           specMarkdown={workspace.spec_markdown}
           onGoToChat={() => setPlanTab("chat")}
         />

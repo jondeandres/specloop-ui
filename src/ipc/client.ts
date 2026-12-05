@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { ChatMessage } from "./types/ChatMessage";
+import type { Comment } from "./types/Comment";
 import type { ProjectEntry } from "./types/ProjectEntry";
 import type { Theme } from "./types/Theme";
 import type { ToolSettings } from "./types/ToolSettings";
@@ -151,6 +152,47 @@ export function answerPlanChat(
   answers: Record<string, string>,
 ): Promise<void> {
   return invoke<void>("answer_plan_chat", { project, id, answers });
+}
+
+// --- Spec comments (R3) -----------------------------------------------------
+
+/** Every comment on a project's spec (oldest first). */
+export function listComments(project: string): Promise<Comment[]> {
+  return invoke<Comment[]>("list_comments", { project });
+}
+
+/**
+ * Add a comment anchored to a span of the project's spec. The anchor fields come
+ * from the text selection (`src/comments/anchor.ts`). Returns the stored comment
+ * with its assigned id.
+ */
+export function addComment(
+  project: string,
+  quote: string,
+  headingPath: string,
+  offset: number,
+  body: string,
+): Promise<Comment> {
+  return invoke<Comment>("add_comment", {
+    project,
+    quote,
+    headingPath,
+    offset,
+    body,
+  });
+}
+
+/**
+ * Edit a comment's body. Resolves to the updated comment, or `null` if it was
+ * already deleted.
+ */
+export function updateComment(id: number, body: string): Promise<Comment | null> {
+  return invoke<Comment | null>("update_comment", { id, body });
+}
+
+/** Delete a comment. Resolves to whether a row was removed. */
+export function deleteComment(id: number): Promise<boolean> {
+  return invoke<boolean>("delete_comment", { id });
 }
 
 /** One selectable option in an agent question. */
