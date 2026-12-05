@@ -4,10 +4,13 @@ import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 import AppShell, { type RailSelection } from "./components/AppShell";
 import HomeScreen from "./HomeScreen";
 import { NewProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
-import ProjectShell from "./ProjectShell";
+import ProjectShell, { type ProjectShellHandle } from "./ProjectShell";
 import SettingsPanel from "./SettingsPanel";
 import QuitConfirmDialog from "./run/QuitConfirmDialog";
 import { useQuitConfirm } from "./run/useQuitConfirm";
+import CommandPalette from "./palette/CommandPalette";
+import { buildCommands } from "./palette/commands";
+import { useTheme } from "./theme/ThemeProvider";
 import {
   listProjects,
   newProject,
@@ -55,6 +58,24 @@ export default function App() {
       if (project) await stopRun(project);
     },
   );
+
+  // R13: the command palette. ⌘K / Ctrl-K toggles it; the open project's shell
+  // exposes its navigation and run controls through a ref so palette commands
+  // can drive them from here.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const shellRef = useRef<ProjectShellHandle | null>(null);
+  const { theme, setTheme } = useTheme();
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   async function refresh() {
     setProjects(await listProjects());
@@ -122,7 +143,14 @@ export default function App() {
   if (route.kind === "settings") {
     main = <SettingsPanel />;
   } else if (route.kind === "project") {
-    main = <ProjectShell project={route.project} onRunActiveChange={onRunActiveChange} />;
+    main = (
+      <ProjectShell
+        key={route.project.path}
+        ref={shellRef}
+        project={route.project}
+        onRunActiveChange={onRunActiveChange}
+      />
+    );
   } else {
     main = (
       <HomeScreen
@@ -136,6 +164,32 @@ export default function App() {
       />
     );
   }
+
+  // R13: the palette's commands. The open project's run inputs come from the
+  // shell's imperative handle; they are null when no project is open, which
+  // disables the per-project commands with a reason.
+  const shell = route.kind === "project" ? shellRef.current : null;
+  const commands = buildCommands({
+    projects,
+    openProject: route.kind === "project" ? route.project.path : null,
+    theme,
+    runControlInput: shell?.runControlInput ?? null,
+    runPhase: shell?.runPhase ?? null,
+    unsyncedChanges: shell?.unsyncedChanges ?? null,
+    goHome: () => setRoute({ kind: "home" }),
+    goSettings: () => setRoute({ kind: "settings" }),
+    openProjectByPath: (path) => {
+      const entry = projects.find((p) => p.path === path);
+      if (entry) setRoute({ kind: "project", project: entry });
+    },
+    newProject: () => setShowNewDialog(true),
+    openFolder: () => void handleOpenFolder(),
+    navigate: (section, planTab) => shellRef.current?.navigate(section, planTab),
+    startRun: () => shellRef.current?.startRun(),
+    stopRun: () => shellRef.current?.stopRun(),
+    syncTasks: () => shellRef.current?.syncTasks(),
+    setTheme,
+  });
 
   return (
     <>
@@ -161,6 +215,9 @@ export default function App() {
       )}
       {quit.confirming && (
         <QuitConfirmDialog onKeepRunning={quit.keepRunning} onStopAndQuit={quit.stopAndQuit} />
+      )}
+      {paletteOpen && (
+        <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />
       )}
     </>
   );

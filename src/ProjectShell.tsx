@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 
 import PlanChat from "./PlanChat";
@@ -22,6 +22,23 @@ import {
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 import type { Comment } from "./ipc/types/Comment";
 import type { Workspace } from "./ipc/types/Workspace";
+import type { PlanTab, Section } from "./palette/commands";
+import type { RunControlInput, RunPhase } from "./run/control";
+
+/**
+ * The open project's controls the command palette (R13) drives from App: jump to
+ * a section/sub-tab, start/stop the run, sync tasks, and read the run-control
+ * inputs that decide whether Start is available (R7).
+ */
+export interface ProjectShellHandle {
+  navigate: (section: Section, planTab?: PlanTab) => void;
+  startRun: () => void;
+  stopRun: () => void;
+  syncTasks: () => void;
+  runPhase: RunPhase;
+  runControlInput: RunControlInput;
+  unsyncedChanges: number;
+}
 
 /** The message the "Sync tasks" action posts to the plan chat (R4/R6). */
 const TASKS_SYNC_MESSAGE = "/specloop:tasks-sync";
@@ -48,16 +65,14 @@ type SectionId = (typeof SECTIONS)[number]["id"];
  * content. The rail (with "All projects" to return home) lives in AppShell. The
  * Tasks section (R6) renders from the workspace read on open; Plan and
  * Implementation are placeholders filled in by later tasks. The loop control in
- * the header arrives with task 025.
+ * the header arrives with task 025. A `ProjectShellHandle` ref lets the command
+ * palette (R13) drive navigation and the run from App.
  */
-export default function ProjectShell({
-  project,
-  onRunActiveChange,
-}: {
+const ProjectShell = forwardRef<ProjectShellHandle, {
   project: ProjectEntry;
   /** Reports whether a run is active, so the app can confirm on quit (R7). */
   onRunActiveChange?: (active: boolean) => void;
-}) {
+}>(function ProjectShell({ project, onRunActiveChange }, ref) {
   const [section, setSection] = useState<SectionId>("plan");
   const [planTab, setPlanTab] = useState<PlanTabId>("chat");
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -155,6 +170,32 @@ export default function ProjectShell({
 
   const done = workspace?.summary.done ?? project.done;
   const total = workspace?.summary.total ?? project.total;
+  const unsyncedChanges = workspace?.summary.unsynced_changes ?? 0;
+
+  // Expose the open project's navigation and run controls to App so the command
+  // palette (R13) can drive them. Updates whenever the inputs it reads change.
+  useImperativeHandle(
+    ref,
+    () => ({
+      navigate: (s, t) => {
+        setSection(s);
+        if (t) setPlanTab(t);
+      },
+      startRun: () => void run.start(),
+      stopRun: () => void run.stop(),
+      syncTasks,
+      runPhase: run.state.phase,
+      runControlInput: {
+        done,
+        total,
+        unsyncedChanges,
+        lastSignal: workspace?.summary.last_signal ?? null,
+        externalLockHolder: run.state.externalLockHolder,
+      },
+      unsyncedChanges,
+    }),
+    [done, total, unsyncedChanges, workspace, run.state.phase, run.state.externalLockHolder],
+  );
 
   return (
     <>
@@ -199,7 +240,7 @@ export default function ProjectShell({
           summary={{
             done,
             total,
-            unsyncedChanges: workspace?.summary.unsynced_changes ?? 0,
+            unsyncedChanges,
             lastSignal: workspace?.summary.last_signal ?? null,
           }}
         />
@@ -343,7 +384,9 @@ export default function ProjectShell({
     }
     return <TasksSection workspace={workspace} onSyncTasks={syncTasks} />;
   }
-}
+});
+
+export default ProjectShell;
 
 /**
  * The accepted-edit banner (R4, prototype S4b): after an accepted spec edit it
