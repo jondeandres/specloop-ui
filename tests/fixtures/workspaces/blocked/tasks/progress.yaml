@@ -1,0 +1,33 @@
+# Project memory. Read at the start of every session. Keep it short and true.
+project: "Todo CLI"
+updated: 2026-01-31
+summary: |
+  R1 done. Task 002 (R2 done command) is blocked on Q001 after 3 attempts.
+current_task: null
+loop:
+  last_signal: BLOCKED
+  last_reason: "task 002 is blocked: run /specloop:unblock"
+  last_run: 2026-01-31
+log:
+  - date: 2026-01-31
+    task: "001"
+    outcome: done
+    note: Store + add/list. Validator PASS.
+  - date: 2026-01-31
+    task: "002"
+    outcome: blocked
+    note: Ambiguous spec for `done` on an already-done item; raised Q001.
+decisions: []
+learnings: []
+open_questions:
+  - id: Q001
+    date: 2026-01-31
+    task: "002"
+    kind: spec
+    question: Is `todo done <index>` on an already-done item an error or a no-op?
+    context: Three attempts; the spec's R2 acceptance criteria do not cover it.
+    options: [error, no-op]
+    recommendation: no-op
+    status: open
+    resolution: null
+pull_requests: []

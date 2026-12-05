@@ -1,0 +1,17 @@
+id: "002"
+title: Complete a todo
+type: build
+status: done
+covers: [R2]
+repo: todo-cli
+depends_on: ["001"]
+origin: C001
+description: |
+  Implement `todo done <index>` flipping the item's done state.
+acceptance_criteria:
+  - "`todo done <index>` flips the done state and persists it."
+validation:
+  - name: unit — done flips state
+    run: cd repos/todo-cli && cargo test done
+attempts: 0
+notes: []

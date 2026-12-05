@@ -1,0 +1,23 @@
+id: "002"
+title: Complete a todo
+type: build
+status: blocked
+covers: [R2]
+repo: todo-cli
+depends_on: ["001"]
+origin: C001
+description: |
+  Implement `todo done <index>` flipping the item's done state.
+acceptance_criteria:
+  - "`todo done <index>` flips the done state and persists it."
+validation:
+  - name: unit — done flips state
+    run: cd repos/todo-cli && cargo test done
+attempts: 3
+notes:
+  - date: 2026-01-31T10:00
+    kind: attempt
+    text: |
+      The spec does not say whether `done` on an already-done item is an error
+      or a no-op. Three attempts disagreed with the (absent) acceptance criterion.
+      Raised Q001.

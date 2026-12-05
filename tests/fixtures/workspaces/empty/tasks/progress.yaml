@@ -1,0 +1,15 @@
+# Project memory. Read at the start of every session. Keep it short and true.
+project: "Empty Workspace"
+updated: null
+summary: |
+  Not started.
+current_task: null
+loop:
+  last_signal: null        # CONTINUE | CHECKPOINT | BLOCKED | NEEDS_HUMAN | DONE
+  last_reason: null
+  last_run: null
+log: []
+decisions: []
+learnings: []
+open_questions: []
+pull_requests: []
