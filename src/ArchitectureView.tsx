@@ -128,7 +128,11 @@ function MermaidDiagram({ source, theme }: { source: string; theme: ResolvedThem
       .catch((e: unknown) => {
         if (cancelled) return;
         if (ref.current) ref.current.innerHTML = "";
-        setError(e instanceof Error ? e.message : String(e));
+        // Keep the header to one line (prototype S5): Mermaid's message can be a
+        // multi-line parser dump; show its first line and leave the full source
+        // below. The source carries the detail the dump would repeat.
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message.split("\n")[0].trim());
       });
     return () => {
       cancelled = true;
@@ -140,7 +144,7 @@ function MermaidDiagram({ source, theme }: { source: string; theme: ResolvedThem
       <div className="merr" data-testid="mermaid-error">
         <div className="eh">
           <OctagonX size={15} aria-hidden="true" />
-          This diagram could not be drawn: {error}
+          <span className="eh-msg">This diagram could not be drawn: {error}</span>
         </div>
         {/* tabIndex makes the horizontally-scrollable source reachable by keyboard. */}
         <pre className="merr-src" tabIndex={0}>

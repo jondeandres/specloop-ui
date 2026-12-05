@@ -20,6 +20,7 @@ export type StatusKey =
 /** Project state shown as a rail dot (prototype `P[].st`). */
 export type ProjectState =
   | "idle"
+  | "progressing"
   | "running"
   | "waiting"
   | "blocked"
@@ -115,6 +116,7 @@ export function statusKeyForSignal(signal: LoopSignal): StatusKey {
 /** A project state maps onto a visual key (rail dot → pill colour). */
 export function statusKeyForProjectState(state: ProjectState): StatusKey {
   switch (state) {
+    case "progressing":
     case "running":
       return "in_progress";
     case "waiting":
@@ -130,12 +132,17 @@ export function statusKeyForProjectState(state: ProjectState): StatusKey {
 }
 
 /**
- * The project state shown on the home/rail from the data available now
- * (task 013): a project's loop signal from `tasks/progress.yaml`. The `running`
- * and `waiting` states need the live run state, which arrives with tasks 025 and
- * 028; until then a project is idle, blocked, done or at a checkpoint.
+ * The project state shown on the home/rail from the data available now: a
+ * project's loop signal from `tasks/progress.yaml` plus its task progress. The
+ * live `running` and `waiting` states need the run state, which arrives with
+ * tasks 025 and 028; until then a project that has made progress and whose last
+ * signal was CONTINUE reads as `progressing` ("In progress"), while an untouched
+ * one is `idle` ("Not started").
  */
-export function projectStateForSignal(signal: LoopSignal | null): ProjectState {
+export function projectStateForSignal(
+  signal: LoopSignal | null,
+  progress?: { done: number; total: number },
+): ProjectState {
   switch (signal) {
     case "BLOCKED":
       return "blocked";
@@ -143,8 +150,12 @@ export function projectStateForSignal(signal: LoopSignal | null): ProjectState {
       return "done";
     case "CHECKPOINT":
       return "checkpoint";
+    case "CONTINUE":
+      // The loop is mid-build (a run's last iteration said keep going). With any
+      // progress it reads as "In progress"; a fresh workspace stays idle.
+      return progress && progress.done > 0 ? "progressing" : "idle";
     default:
-      // null / CONTINUE / NEEDS_HUMAN / OTHER — running and waiting come later.
+      // null / NEEDS_HUMAN / OTHER — live running and waiting come later.
       return "idle";
   }
 }
@@ -152,6 +163,7 @@ export function projectStateForSignal(signal: LoopSignal | null): ProjectState {
 /** The token colour for each project dot (prototype `.dot.*` rules). */
 export const PROJECT_DOT_COLOR: Record<ProjectState, string> = {
   idle: "var(--st-todo)",
+  progressing: "var(--st-progress)",
   running: "var(--st-progress)",
   waiting: "var(--st-waiting)",
   blocked: "var(--st-blocked)",

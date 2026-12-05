@@ -4,6 +4,7 @@ import { onPlanChat, readPlanChat, sendPlanChat, cancelPlanChat, answerPlanChat 
 import type { QuestionItem } from "./ipc/client";
 import type { ChatMessage } from "./ipc/types/ChatMessage";
 import AgentQuestion from "./components/AgentQuestion";
+import Prose from "./components/Prose";
 
 /**
  * Plan chat (R2, prototype S2). The user converses with the agent to create and
@@ -123,7 +124,7 @@ export default function PlanChat({
   // Keep the newest message in view as the conversation grows / streams.
   useEffect(() => {
     msgsEndRef.current?.scrollIntoView({ block: "end" });
-  }, [messages, streaming]);
+  }, [messages, streaming, question]);
 
   function sendText(text: string) {
     setError(null);
@@ -202,6 +203,10 @@ export default function PlanChat({
   }, [busy]);
 
   const empty = messages.length === 0 && streaming === null && !busy;
+  // While the agent waits on a question (R9) it has stopped streaming, so an
+  // empty streaming bubble (just a caret) would read as a stuck turn. Show the
+  // streaming bubble only when it has text, or when no question is pending.
+  const showStreaming = streaming !== null && (streaming.length > 0 || !question);
 
   return (
     <div data-testid="plan-chat" className="grid h-full grid-rows-[minmax(0,1fr)_auto]">
@@ -213,7 +218,25 @@ export default function PlanChat({
             {messages.map((m, i) => (
               <ChatBubble key={i} role={m.role} text={m.text} />
             ))}
-            {streaming !== null ? <ChatBubble role="assistant" text={streaming} streaming /> : null}
+            {showStreaming ? <ChatBubble role="assistant" text={streaming!} streaming /> : null}
+            {/* The question card is the last item in the stream (prototype S2),
+                not a separate band, so it reads as the agent's current turn. */}
+            {question ? (
+              <div className="mb-[18px] grid grid-cols-[28px_minmax(0,1fr)] gap-2.5">
+                <span
+                  className="grid h-7 w-7 place-items-center rounded-full bg-accent text-xs font-semibold text-accent-fg"
+                  aria-hidden="true"
+                >
+                  S
+                </span>
+                <div>
+                  <div className="text-sm font-semibold">Specloop</div>
+                  <div className="mt-1">
+                    <AgentQuestion questions={question.questions} onAnswer={answer} />
+                  </div>
+                </div>
+              </div>
+            ) : null}
             {error ? (
               <p role="alert" className="my-3 text-sm text-st-blocked">
                 {error}
@@ -223,14 +246,6 @@ export default function PlanChat({
           </div>
         </div>
       )}
-
-      {question ? (
-        <div className="border-t border-border bg-bg py-3">
-          <div className="mx-auto max-w-[760px] px-6">
-            <AgentQuestion questions={question.questions} onAnswer={answer} />
-          </div>
-        </div>
-      ) : null}
 
       <div className="border-t border-border bg-bg py-3">
         <div className="mx-auto max-w-[760px] px-6">
@@ -302,10 +317,12 @@ function ChatBubble({ role, text, streaming }: { role: ChatMessage["role"]; text
       </span>
       <div>
         <div className="text-sm font-semibold">{isAgent ? "Specloop" : "You"}</div>
-        <p className="my-1 whitespace-pre-wrap text-md">
-          {text}
+        {/* Messages render markdown (inline code, emphasis, lists) with the same
+            renderer as the spec (S2). The streaming caret follows the content. */}
+        <div className="my-1">
+          <Prose compact>{text}</Prose>
           {streaming ? <span className="caret" aria-hidden="true" /> : null}
-        </p>
+        </div>
       </div>
     </div>
   );

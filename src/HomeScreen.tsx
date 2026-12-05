@@ -9,9 +9,38 @@ import {
 } from "./components/status/statusMap";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 
+/**
+ * Render an "Open project" error the way the prototype's S1 banner does
+ * (prototype S1b): the folder path in bold, then the reason, then "Nothing was
+ * added." A `String(e)` may carry a leading `Error: ` (thrown Error) or lead
+ * with the quoted path (a Tauri/Display rejection); strip the prefix and bold
+ * the path either way.
+ */
+function OpenErrorText({ error }: { error: string }) {
+  const message = error.replace(/^Error:\s*/, "");
+  const match = message.match(/^"([^"]+)"\s*(.*)$/s);
+  const added = /nothing was added/i.test(message);
+  if (!match) {
+    return (
+      <>
+        {message}
+        {added ? null : " Nothing was added."}
+      </>
+    );
+  }
+  const [, path, rest] = match;
+  return (
+    <>
+      <b>{path}</b> {rest}
+      {added ? null : " Nothing was added."}
+    </>
+  );
+}
+
 /** The status pill label the home table uses per project state (prototype S0). */
 const HOME_STATUS_LABEL: Record<ProjectState, string | undefined> = {
   idle: "Not started",
+  progressing: undefined, // keep the default "In progress"
   running: "Running",
   waiting: undefined, // keep the default "Waiting for you"
   blocked: "Blocked",
@@ -46,6 +75,27 @@ export default function HomeScreen({
     <>
       {/* The home fills the whole main area (it has no project header). */}
       <div className="row-span-2 overflow-auto px-8 py-7">
+        {error && (
+          <div
+            role="alert"
+            data-testid="open-project-error"
+            className="mb-5 flex items-center gap-2.5 rounded-lg border border-st-blocked bg-st-blocked-bg px-4 py-2 text-sm"
+          >
+            <StatusIcon status="blocked" />
+            <p className="m-0 flex-1">
+              <OpenErrorText error={error} />
+            </p>
+            <button
+              type="button"
+              onClick={onDismissError}
+              aria-label="Dismiss"
+              className="btn btn-ghost"
+            >
+              <X size={16} aria-hidden />
+            </button>
+          </div>
+        )}
+
         <h2 className="mb-1 text-2xl font-semibold tracking-tight">Projects</h2>
         <p className="mb-5 text-text-2">
           Specloop workspaces on this Mac. Open one to plan, follow tasks and run the loop.
@@ -61,25 +111,6 @@ export default function HomeScreen({
             Open project
           </button>
         </div>
-
-        {error && (
-          <div
-            role="alert"
-            data-testid="open-project-error"
-            className="mb-5 flex items-center gap-2.5 rounded-lg border border-st-blocked bg-st-blocked-bg px-4 py-2 text-sm"
-          >
-            <StatusIcon status="blocked" />
-            <p className="m-0 flex-1">{error}</p>
-            <button
-              type="button"
-              onClick={onDismissError}
-              aria-label="Dismiss"
-              className="btn btn-ghost"
-            >
-              <X size={16} aria-hidden />
-            </button>
-          </div>
-        )}
 
         {projects.length === 0 ? (
           <EmptyState onNew={onNew} onOpenFolder={onOpenFolder} />
@@ -126,7 +157,7 @@ function ProjectsTable({
       </thead>
       <tbody>
         {projects.map((p) => {
-          const state = projectStateForSignal(p.loop_signal);
+          const state = projectStateForSignal(p.loop_signal, { done: p.done, total: p.total });
           const key = statusKeyForProjectState(state);
           const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
           return (

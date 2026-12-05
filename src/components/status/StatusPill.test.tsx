@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "vitest";
 import { CheckpointMarker, StatusPill } from "./StatusPill";
 import {
   STATUS_LABEL,
+  projectStateForSignal,
   statusKeyForProjectState,
   statusKeyForSignal,
   statusKeyForTask,
@@ -33,7 +34,14 @@ const LOOP_SIGNALS: LoopSignal[] = [
   "DONE",
   "OTHER",
 ];
-const PROJECT_STATES: ProjectState[] = ["idle", "running", "waiting", "blocked", "done"];
+const PROJECT_STATES: ProjectState[] = [
+  "idle",
+  "progressing",
+  "running",
+  "waiting",
+  "blocked",
+  "done",
+];
 
 /** A pill must show both a glyph (SVG) and a non-empty text label. */
 function expectIconAndLabel(container: HTMLElement, key: StatusKey) {
@@ -77,6 +85,17 @@ test("the checkpoint marker renders an accessible diamond icon", () => {
   const icon = getByRole("img", { name: "Checkpoint" });
   expect(icon.tagName.toLowerCase()).toBe("svg");
   expect(icon.innerHTML.length).toBeGreaterThan(0);
+});
+
+test("a CONTINUE project with progress reads as in progress, not idle (S0, T024)", () => {
+  // Partly done + last signal CONTINUE → "In progress", not "Not started".
+  expect(projectStateForSignal("CONTINUE", { done: 7, total: 24 })).toBe("progressing");
+  expect(statusKeyForProjectState(projectStateForSignal("CONTINUE", { done: 7, total: 24 }))).toBe(
+    "in_progress",
+  );
+  // A fresh workspace (no progress) stays idle, whatever the signal.
+  expect(projectStateForSignal("CONTINUE", { done: 0, total: 24 })).toBe("idle");
+  expect(projectStateForSignal(null, { done: 0, total: 0 })).toBe("idle");
 });
 
 test("a custom label overrides the default (loop-signal wording)", () => {

@@ -98,7 +98,10 @@ export default function AppShell({
               title={p.status_line}
               className={railItemClass(current)}
             >
-              <StatusDot state={projectStateForSignal(p.loop_signal)} label={p.status_line} />
+              <StatusDot
+                state={projectStateForSignal(p.loop_signal, { done: p.done, total: p.total })}
+                label={p.status_line}
+              />
               <span className="flex-1 truncate text-left">{p.name}</span>
               <span className="text-xs text-text-3 tabular-nums">
                 {p.total ? `${p.done}/${p.total}` : "—"}

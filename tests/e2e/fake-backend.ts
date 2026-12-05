@@ -330,9 +330,10 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       const path = String(args?.path ?? "");
       const name = String(args?.name ?? "");
       if (!isWorkspace(path)) {
-        throw new Error(
-          `"${path}" is not a Specloop workspace: it has no docs/ or tasks/ folder`,
-        );
+        // Reject with a plain string like Tauri does for a `Display` error (the
+        // real `open_project` returns RegistryError::NotAWorkspace), so the UI
+        // formats it the same way for both backends — no "Error:" prefix.
+        throw `"${path}" is not a Specloop workspace: it has no docs/ or tasks/ folder`;
       }
       const rows = loadRegistry();
       const existing = rows.find((r) => r.path === path);

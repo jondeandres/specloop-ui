@@ -224,7 +224,9 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--sidepanel-w);
   height: 100%;
-  position: relative; /* anchors the S3 selection popover */
+  min-height: 0; /* clip to the grid cell so the absolute tray stays in view */
+  overflow: hidden; /* the .doc column scrolls internally, not the whole grid */
+  position: relative; /* anchors the S3 selection popover and the comment tray */
 }
 .doc {
   overflow: auto;
@@ -235,6 +237,26 @@ body {
 }
 .doc > :first-child {
   margin-top: 0;
+}
+/* Inline rendered markdown (chat bubbles S2, task fields S6): same typography as
+   the spec column but no scroll container, padding or fixed height — it flows in
+   its parent. `compact` also trims the trailing margin. */
+.doc-inline {
+  overflow: visible;
+  padding: 0;
+  height: auto;
+  font-size: var(--fs-md);
+  line-height: 1.6;
+}
+.doc-inline p,
+.doc-inline li {
+  max-width: none;
+}
+.doc-inline pre {
+  max-width: none;
+}
+.doc-compact > :last-child {
+  margin-bottom: 0;
 }
 .doc h1 {
   font-size: var(--fs-2xl);
@@ -265,8 +287,17 @@ body {
   padding-left: var(--sp-5);
   margin: var(--sp-2) 0;
 }
+/* Tailwind's preflight resets list-style to none; restore markers so rendered
+   spec/task lists show bullets and numbers (S3). */
+.doc ul {
+  list-style: disc outside;
+}
+.doc ol {
+  list-style: decimal outside;
+}
 .doc li {
   margin: 2px 0;
+  display: list-item;
 }
 .doc a {
   color: var(--accent);
@@ -340,11 +371,35 @@ body {
   overflow-x: auto;
   margin: var(--sp-3) 0;
 }
+/* One full-width panel (prototype S5): the diagram fills the content width and
+   scrolls sideways only when it can't shrink further. */
 .mer svg {
   display: block;
-  max-width: 100%;
+  width: 100%;
+  max-width: none;
   height: auto;
-  margin: auto;
+}
+/* Flat boxes (prototype S5): token fills/strokes so nodes read on either theme
+   instead of Mermaid's own palette. Scoped to .mer so nothing else is touched. */
+.mer svg .node rect,
+.mer svg .node polygon,
+.mer svg .node circle,
+.mer svg .cluster rect {
+  fill: var(--bg);
+  stroke: var(--border-strong);
+}
+.mer svg .nodeLabel,
+.mer svg .edgeLabel,
+.mer svg text {
+  fill: var(--text);
+  color: var(--text);
+}
+.mer svg .edgeLabel {
+  background: var(--bg-subtle);
+}
+.mer svg .edgePath .path,
+.mer svg .flowchart-link {
+  stroke: var(--text-3);
 }
 .merr {
   border: 1px solid var(--st-blocked);
@@ -361,6 +416,13 @@ body {
   padding: 8px var(--sp-3);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
+}
+/* One-line header (prototype S5): clamp a long parser message; the full source
+   below carries the detail. */
+.merr .eh-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .merr-src {
   margin: 0;

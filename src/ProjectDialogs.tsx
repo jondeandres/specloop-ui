@@ -13,7 +13,7 @@ function basename(path: string): string {
 function Overlay({ children }: { children: React.ReactNode }) {
   return (
     <div
-      className="absolute inset-0 z-10 grid justify-items-center pt-[90px]"
+      className="absolute inset-0 z-10 grid content-start items-start justify-items-center pt-[90px]"
       style={{ background: "var(--overlay)" }}
     >
       {children}

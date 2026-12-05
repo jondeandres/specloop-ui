@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Lock } from "lucide-react";
 
+import Prose from "./components/Prose";
 import { CheckpointMarker, StatusIcon, StatusPill } from "./components/status/StatusPill";
 import { statusKeyForTask } from "./components/status/statusMap";
 import type { SpecChange } from "./ipc/types/SpecChange";
@@ -96,15 +97,21 @@ function TaskDetails({ task }: { task: Task }) {
 
       {task.description && (
         <Field label="Description">
-          <p className="m-0 max-w-[72ch] text-sm whitespace-pre-wrap">{task.description}</p>
+          {/* Rendered markdown (same renderer as the spec): inline code, emphasis
+              and lists in the description read as rich text, not raw markup (S6). */}
+          <Prose compact className="max-w-[72ch] text-sm" data-testid="task-description">
+            {task.description}
+          </Prose>
         </Field>
       )}
 
       {task.acceptance_criteria.length > 0 && (
         <Field label="Acceptance criteria">
-          <ul className="m-0 max-w-[72ch] list-disc pl-[18px] text-sm">
+          <ul className="m-0 max-w-[72ch] list-disc pl-[18px] text-sm" data-testid="task-criteria">
             {task.acceptance_criteria.map((c, i) => (
-              <li key={i}>{c}</li>
+              <li key={i}>
+                <Prose compact>{c}</Prose>
+              </li>
             ))}
           </ul>
         </Field>
