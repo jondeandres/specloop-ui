@@ -9,6 +9,7 @@
 // It is a stub in task 002: it only knows the fixture workspaces and a health check.
 
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 
 /** The fixture workspaces every layer shares, keyed by name. */
 export const FIXTURE_WORKSPACES = [
@@ -31,6 +32,13 @@ export function handleCommand(cmd: string, _args?: Record<string, unknown>): unk
       return "pong";
     case "list_fixture_workspaces":
       return [...FIXTURE_WORKSPACES];
+    case "read_workspace": {
+      const name = _args?.workspace as FixtureWorkspace | undefined;
+      if (name && name in FIXTURE_WORKSPACE_DATA) {
+        return FIXTURE_WORKSPACE_DATA[name];
+      }
+      throw new Error(`fake-backend: unknown fixture workspace "${String(name)}"`);
+    }
     default:
       throw new Error(`fake-backend: no handler for command "${cmd}"`);
   }

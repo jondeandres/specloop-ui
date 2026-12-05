@@ -1,0 +1,6 @@
+# ts-rs writes generated TypeScript bindings here (ADR-005). `relative = true`
+# resolves the path against this file's directory (the repo root), so bindings
+# land in the frontend's src/ipc/types/. Cargo loads this config from the repo
+# root, which is the cwd for every `cargo test` / `pnpm gen:types` invocation.
+[env]
+TS_RS_EXPORT_DIR = { value = "src/ipc/types/", relative = true }

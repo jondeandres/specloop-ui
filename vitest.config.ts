@@ -23,6 +23,14 @@ export default defineConfig({
           include: ["src/**/*.test.ts"],
         },
       },
+      {
+        test: {
+          name: "contract",
+          root: ".",
+          environment: "node",
+          include: ["tests/contract/**/*.test.ts"],
+        },
+      },
     ],
   },
 });
