@@ -19,3 +19,12 @@ export function fixturePath(name: FixtureWorkspace): string {
 
 /** A folder path the fake backend treats as "not a Specloop workspace". */
 export const NON_WORKSPACE_PATH = "/not-a-workspace";
+
+/**
+ * An empty folder the fake backend lets "New project" initialize: after init it
+ * becomes a fresh (0/0, no signal) workspace and is added to the registry.
+ */
+export const EMPTY_FOLDER_PATH = "/empty-folder";
+
+/** A non-empty folder "New project" refuses (it is not empty). */
+export const NON_EMPTY_FOLDER_PATH = "/non-empty-folder";

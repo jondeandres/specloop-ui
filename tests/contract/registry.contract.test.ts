@@ -9,8 +9,10 @@
 import { afterEach, expect, test } from "vitest";
 
 import {
+  EMPTY_FOLDER_PATH,
   fixturePath,
   handleCommand,
+  NON_EMPTY_FOLDER_PATH,
   NON_WORKSPACE_PATH,
   resetFakeBackend,
 } from "../e2e/fake-backend";
@@ -54,6 +56,29 @@ test("remove_project drops only the entry; the workspace still reads", () => {
   expect(() => handleCommand("read_workspace", { workspace: "done" })).not.toThrow();
   // Removing again is a no-op, not an error.
   expect(handleCommand("remove_project", { path: fixturePath("done") })).toBe(false);
+});
+
+test("new_project scaffolds an empty folder into a fresh workspace and adds it", () => {
+  const entry = handleCommand("new_project", {
+    path: EMPTY_FOLDER_PATH,
+    name: "Fresh",
+  }) as ProjectEntry;
+  expect(entry).toMatchObject({
+    name: "Fresh",
+    path: EMPTY_FOLDER_PATH,
+    done: 0,
+    total: 0,
+    loop_signal: null,
+    status_line: "0/0 done",
+  });
+  expect(list().map((p) => p.path)).toEqual([EMPTY_FOLDER_PATH]);
+});
+
+test("new_project refuses a non-empty folder and stores nothing", () => {
+  expect(() => handleCommand("new_project", { path: NON_EMPTY_FOLDER_PATH, name: "No" })).toThrow(
+    /not empty/,
+  );
+  expect(list()).toHaveLength(0);
 });
 
 test("list is ordered by add order and re-opening a path updates the name", () => {

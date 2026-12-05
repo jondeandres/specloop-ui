@@ -1,6 +1,8 @@
+pub mod init;
 pub mod registry;
 pub mod workspace;
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::Manager;
@@ -39,6 +41,37 @@ fn remove_project(state: tauri::State<'_, AppState>, path: String) -> Result<boo
     registry::remove_project(&store, &path).map_err(|e| e.to_string())
 }
 
+/// Create a new project: scaffold the folder with the plugin's `specloop-init`,
+/// then add it to the registry and return its entry. The init binary is the one
+/// found newest in the Claude plugin cache, or the path in `SPECLOOP_INIT_BIN`
+/// if set (the settings override seam; a full settings UI comes later).
+#[tauri::command]
+fn new_project(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<ProjectEntry, String> {
+    let override_path = std::env::var("SPECLOOP_INIT_BIN").ok();
+    let init_bin = init::resolve_init(override_path.as_deref(), &plugin_cache_dir())
+        .map_err(|e| e.to_string())?;
+    init::new_project(&init_bin, &path).map_err(|e| e.to_string())?;
+
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let now = now_iso8601();
+    registry::open_project(&store, &path, &name, &now).map_err(|e| e.to_string())
+}
+
+/// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
+/// is discovered. Falls back to an unlikely path if the home dir is unknown, so
+/// discovery simply finds nothing rather than panicking.
+fn plugin_cache_dir() -> PathBuf {
+    let home = std::env::var("HOME")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/nonexistent"));
+    home.join(".claude").join("plugins").join("cache")
+}
+
 /// Current time as an ISO-8601 string (seconds, UTC-less local wall clock is not
 /// needed; we only use it to order the list). Uses the standard library so no
 /// extra date dependency is pulled in.
@@ -69,7 +102,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_projects,
             open_project,
-            remove_project
+            remove_project,
+            new_project
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

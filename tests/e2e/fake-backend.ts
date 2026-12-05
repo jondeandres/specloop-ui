@@ -13,9 +13,20 @@ import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
-import { FIXTURE_WORKSPACES, fixturePath, type FixtureWorkspace } from "./fixture-paths";
+import {
+  EMPTY_FOLDER_PATH,
+  FIXTURE_WORKSPACES,
+  fixturePath,
+  type FixtureWorkspace,
+} from "./fixture-paths";
 
-export { FIXTURE_WORKSPACES, fixturePath, NON_WORKSPACE_PATH } from "./fixture-paths";
+export {
+  EMPTY_FOLDER_PATH,
+  FIXTURE_WORKSPACES,
+  fixturePath,
+  NON_EMPTY_FOLDER_PATH,
+  NON_WORKSPACE_PATH,
+} from "./fixture-paths";
 export type { FixtureWorkspace } from "./fixture-paths";
 
 /**
@@ -31,6 +42,12 @@ function signalLabel(signal: LoopSignal): string {
  * `entry_for`/`status_for`: status comes from the workspace summary.
  */
 function entryFor(path: string, name: string): ProjectEntry {
+  // A freshly-initialized project (via "New project") is an empty workspace:
+  // 0/0, no signal — mirrors what the real reader returns for a just-scaffolded
+  // folder with no tasks yet.
+  if (path === EMPTY_FOLDER_PATH) {
+    return { path, name, done: 0, total: 0, loop_signal: null, status_line: "0/0 done" };
+  }
   const fixture = pathToFixture(path);
   const ws = fixture ? FIXTURE_WORKSPACE_DATA[fixture] : undefined;
   if (!ws || !ws.is_workspace) {
@@ -146,6 +163,24 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       const kept = rows.filter((r) => r.path !== path);
       saveRegistry(kept);
       return kept.length < rows.length;
+    }
+    case "new_project": {
+      // "New project" refuses a non-empty folder; the empty folder is scaffolded
+      // into a fresh workspace and added. (Mirrors init::new_project in Rust.)
+      const path = String(args?.path ?? "");
+      const name = String(args?.name ?? "");
+      if (path !== EMPTY_FOLDER_PATH) {
+        throw new Error(
+          `"${path}" is not empty: pick an empty folder for a new project`,
+        );
+      }
+      const rows = loadRegistry();
+      if (!rows.some((r) => r.path === path)) {
+        const order = rows.reduce((max, r) => Math.max(max, r.order + 1), addSeq++);
+        rows.push({ path, name, order });
+      }
+      saveRegistry(rows);
+      return entryFor(path, name);
     }
 
     // Dialog plugin: the folder picker. The e2e seeds the pick via

@@ -24,3 +24,12 @@ export function openProject(path: string, name: string): Promise<ProjectEntry> {
 export function removeProject(path: string): Promise<boolean> {
   return invoke<boolean>("remove_project", { path });
 }
+
+/**
+ * Create a new project: scaffold the (empty) folder as a Specloop workspace and
+ * add it. Rejects (throws) when the folder is not empty; the message is suitable
+ * to show to the user.
+ */
+export function newProject(path: string, name: string): Promise<ProjectEntry> {
+  return invoke<ProjectEntry>("new_project", { path, name });
+}
