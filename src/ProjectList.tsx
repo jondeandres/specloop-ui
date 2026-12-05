@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 
-import { listProjects, newProject, openProject, removeProject } from "./ipc/client";
+import {
+  listProjects,
+  newProject,
+  onAnyWorkspaceChanged,
+  openProject,
+  removeProject,
+} from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 
 /** Last path segment, used as the default project name. */
@@ -28,6 +34,17 @@ export default function ProjectList({ onOpen }: { onOpen: (project: ProjectEntry
 
   useEffect(() => {
     refresh().catch((e) => setError(String(e)));
+
+    // R11/ADR-006: the backend watches every registered project, so any project's
+    // files changing on disk (by the loop, a terminal, an editor) fires a
+    // `workspace-changed` event. Refresh the list to keep every status line live
+    // while the list is on screen — not just the open project's.
+    const unlisten = onAnyWorkspaceChanged(() => {
+      refresh().catch((e) => setError(String(e)));
+    });
+    return () => {
+      unlisten.then((off) => off()).catch(() => {});
+    };
   }, []);
 
   async function handleNew() {

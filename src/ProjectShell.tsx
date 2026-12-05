@@ -1,12 +1,7 @@
 import { useEffect, useState } from "react";
 
 import TasksSection from "./TasksSection";
-import {
-  onWorkspaceChanged,
-  readWorkspace,
-  startWatching,
-  stopWatching,
-} from "./ipc/client";
+import { onWorkspaceChanged, readWorkspace } from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 import type { Workspace } from "./ipc/types/Workspace";
 
@@ -46,18 +41,13 @@ export default function ProjectShell({
 
     load();
 
-    // R11: watch the workspace and refetch on change so the open views stay in
-    // sync with the files without a reload. The watch is released on cleanup
-    // (going back to the list closes the project).
-    startWatching(project.path).catch(() => {
-      // A failed watch is not fatal: the initial read already rendered; the user
-      // can reopen to retry. Swallow so it doesn't mask the Tasks content.
-    });
+    // R11: the backend already watches every registered project (ADR-006), so the
+    // shell only subscribes and refetches on change — it never starts or stops the
+    // watch. The subscription is dropped on cleanup (going back to the list).
     const unlisten = onWorkspaceChanged(project.path, load);
 
     return () => {
       cancelled = true;
-      void stopWatching(project.path);
       unlisten.then((off) => off()).catch(() => {});
     };
   }, [project.path]);

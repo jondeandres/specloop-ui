@@ -49,23 +49,12 @@ export function readWorkspace(path: string): Promise<Workspace> {
 }
 
 /**
- * Start watching a project's workspace for on-disk changes (R11). While watching,
- * the backend emits `WORKSPACE_CHANGED` (payload: the path) when `docs/`, `tasks/`
- * or `files/.loop-signal` change. Call `stopWatching` when the project closes.
- */
-export function startWatching(path: string): Promise<void> {
-  return invoke<void>("start_watching", { path });
-}
-
-/** Stop watching a project's workspace and release the FS watch (R11). */
-export function stopWatching(path: string): Promise<void> {
-  return invoke<void>("stop_watching", { path });
-}
-
-/**
  * Subscribe to `WORKSPACE_CHANGED` events for the given workspace `path`; `onChange`
  * runs only for changes to that workspace. Returns a promise of an unlisten
  * function to call on cleanup.
+ *
+ * The backend watches every registered project for the app's lifetime (ADR-006),
+ * so a view only needs to subscribe — it never starts or stops the watch.
  */
 export function onWorkspaceChanged(
   path: string,
@@ -74,4 +63,16 @@ export function onWorkspaceChanged(
   return listen<string>(WORKSPACE_CHANGED, (event) => {
     if (event.payload === path) onChange();
   });
+}
+
+/**
+ * Subscribe to `WORKSPACE_CHANGED` events for *any* registered project; `onChange`
+ * receives the changed project's path. The project list uses this to refresh its
+ * status lines live (R11, ADR-006) regardless of which project changed. Returns a
+ * promise of an unlisten function to call on cleanup.
+ */
+export function onAnyWorkspaceChanged(
+  onChange: (path: string) => void,
+): Promise<() => void> {
+  return listen<string>(WORKSPACE_CHANGED, (event) => onChange(event.payload));
 }

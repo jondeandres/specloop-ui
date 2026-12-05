@@ -10,6 +10,7 @@
 //! stop when it is dropped, which is how watches are released when a project is
 //! closed or removed.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -97,6 +98,72 @@ impl Drop for WorkspaceWatcher {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// One FS watcher per registered project, keyed by workspace path (ADR-006).
+///
+/// Checkpoint 008 moved the watch lifecycle off the open project's view and onto
+/// the registry: every registered project is watched for the app's lifetime so
+/// the project list's status lines stay live (R11) and projects waiting on the
+/// user can be flagged there (R9). The supervisor starts the whole set at launch
+/// and reconciles it as projects are added and removed.
+///
+/// A path whose folder cannot be watched (it was deleted, or was never a real
+/// workspace) is simply skipped — the list still shows it with an explanatory
+/// status from the registry; the missing watch is not an error.
+#[derive(Default)]
+pub struct WatcherSet {
+    watchers: HashMap<String, WorkspaceWatcher>,
+}
+
+impl WatcherSet {
+    pub fn new() -> Self {
+        WatcherSet {
+            watchers: HashMap::new(),
+        }
+    }
+
+    /// Watch `path`, replacing any existing watch for it. `make_on_change` builds
+    /// the callback for this path (the supervisor captures the app handle in it to
+    /// emit `workspace-changed`). A path that cannot be watched is skipped (not an
+    /// error) and leaves no entry, so a later retry can start it.
+    pub fn watch<F, C>(&mut self, path: &str, make_on_change: F)
+    where
+        F: FnOnce() -> C,
+        C: Fn() + Send + 'static,
+    {
+        match WorkspaceWatcher::start(Path::new(path), make_on_change()) {
+            Ok(w) => {
+                // Insert replaces (and drops) any previous watcher for this path.
+                self.watchers.insert(path.to_string(), w);
+            }
+            Err(_) => {
+                // Not watchable (missing/deleted folder): drop any stale watcher so
+                // the set reflects reality, and carry on.
+                self.watchers.remove(path);
+            }
+        }
+    }
+
+    /// Stop watching `path` (dropping the watcher releases the FS watch). A no-op
+    /// if it was not being watched.
+    pub fn unwatch(&mut self, path: &str) {
+        self.watchers.remove(path);
+    }
+
+    /// Whether `path` currently has a live watcher.
+    pub fn is_watching(&self, path: &str) -> bool {
+        self.watchers.contains_key(path)
+    }
+
+    /// How many projects are currently watched.
+    pub fn len(&self) -> usize {
+        self.watchers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.watchers.is_empty()
     }
 }
 
@@ -283,5 +350,91 @@ mod tests {
         // No docs/tasks/files under a non-existent root → nothing to watch.
         let res = WorkspaceWatcher::start(&root, || {});
         assert!(res.is_err(), "watching a non-workspace must error");
+    }
+
+    // --- WatcherSet (ADR-006: watch every registered project) --------------
+
+    #[test]
+    fn watcher_set_watches_every_registered_project_at_startup() {
+        let a = TempWorkspace::new(line!());
+        let b = TempWorkspace::new(line!());
+        let paths = [
+            a.root.to_string_lossy().into_owned(),
+            b.root.to_string_lossy().into_owned(),
+        ];
+
+        // Mirror the supervisor's launch step: watch every registered project.
+        let mut set = WatcherSet::new();
+        for p in &paths {
+            set.watch(p, || || {});
+        }
+
+        assert_eq!(set.len(), 2, "one watcher per registered project");
+        assert!(set.is_watching(&paths[0]));
+        assert!(set.is_watching(&paths[1]));
+    }
+
+    #[test]
+    fn watcher_set_add_starts_one_remove_stops_it() {
+        let ws = TempWorkspace::new(line!());
+        let path = ws.root.to_string_lossy().into_owned();
+
+        let mut set = WatcherSet::new();
+        assert!(set.is_empty());
+
+        // Add → one watcher.
+        set.watch(&path, || || {});
+        assert!(set.is_watching(&path));
+        assert_eq!(set.len(), 1);
+
+        // Remove → gone.
+        set.unwatch(&path);
+        assert!(!set.is_watching(&path));
+        assert!(set.is_empty());
+
+        // Removing again is a harmless no-op.
+        set.unwatch(&path);
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn watcher_set_fires_the_per_path_callback_on_change() {
+        let ws = TempWorkspace::new(line!());
+        let path = ws.root.to_string_lossy().into_owned();
+        let (tx, rx) = channel::<String>();
+
+        let mut set = WatcherSet::new();
+        // The callback carries the path, like the supervisor's emit does.
+        let p = path.clone();
+        set.watch(&path, move || move || {
+            let _ = tx.send(p.clone());
+        });
+        std::thread::sleep(Duration::from_millis(100));
+
+        std::fs::write(ws.root.join("tasks").join("001-x.yaml"), "id: '001'\nn: 1\n").unwrap();
+
+        let got = rx.recv_timeout(Duration::from_secs(2));
+        assert_eq!(
+            got.ok().as_deref(),
+            Some(path.as_str()),
+            "the change callback must fire for the changed project's path"
+        );
+    }
+
+    #[test]
+    fn watcher_set_skips_an_unwatchable_path_without_erroring() {
+        let missing = std::env::temp_dir().join(format!(
+            "specloop-watcherset-missing-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        let path = missing.to_string_lossy().into_owned();
+
+        // A registered project whose folder is gone: watch() is a no-op, no entry.
+        let mut set = WatcherSet::new();
+        set.watch(&path, || || {});
+        assert!(!set.is_watching(&path), "a missing folder leaves no watcher");
+        assert!(set.is_empty());
     }
 }

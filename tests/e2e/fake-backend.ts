@@ -41,19 +41,35 @@ function signalLabel(signal: LoopSignal): string {
 
 /**
  * Build a `ProjectEntry` for a known fixture path, mirroring the Rust registry's
- * `entry_for`/`status_for`: status comes from the workspace summary.
+ * `entry_for`/`status_for`: the status comes from the same workspace a
+ * `read_workspace(path)` would return, so a per-path override (set by an e2e
+ * simulating an on-disk change, R11/ADR-006) changes the list's status line too —
+ * exactly as the real backend recomputes it from the files.
  */
 function entryFor(path: string, name: string): ProjectEntry {
+  const override = workspaceOverrides.get(path);
   // A freshly-initialized project (via "New project") is an empty workspace:
   // 0/0, no signal — mirrors what the real reader returns for a just-scaffolded
-  // folder with no tasks yet.
-  if (path === EMPTY_FOLDER_PATH) {
+  // folder with no tasks yet. An override (if any) still wins.
+  if (!override && path === EMPTY_FOLDER_PATH) {
     return { path, name, done: 0, total: 0, loop_signal: null, status_line: "0/0 done" };
   }
   const fixture = pathToFixture(path);
-  const ws = fixture ? FIXTURE_WORKSPACE_DATA[fixture] : undefined;
-  if (!ws || !ws.is_workspace) {
+  const ws = override ?? (fixture ? FIXTURE_WORKSPACE_DATA[fixture] : undefined);
+  // A folder that no longer reads as a workspace (e.g. deleted after being added)
+  // still lists, with the same explanatory status the Rust `status_for` gives.
+  if (!ws) {
     return { path, name, done: 0, total: 0, loop_signal: null, status_line: "could not read folder" };
+  }
+  if (!ws.is_workspace) {
+    return {
+      path,
+      name,
+      done: 0,
+      total: 0,
+      loop_signal: null,
+      status_line: "folder is no longer a workspace",
+    };
   }
   const { done, total, last_signal } = ws.summary;
   const status_line =
@@ -146,13 +162,6 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       }
       throw new Error(`fake-backend: no workspace fixture for path "${path}"`);
     }
-
-    // FS watcher (task 007). The real backend starts/stops a notify watcher and
-    // emits `workspace-changed`; here watching is a no-op and the e2e drives the
-    // event directly via `emitWorkspaceChanged`.
-    case "start_watching":
-    case "stop_watching":
-      return null;
 
     // Registry (task 004).
     case "list_projects":

@@ -3,14 +3,13 @@ pub mod registry;
 pub mod watcher;
 pub mod workspace;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::{Emitter, Manager};
 
 use registry::{ProjectEntry, Store};
-use watcher::WorkspaceWatcher;
+use watcher::WatcherSet;
 
 /// App data dir filename for the SQLite store (ADR-005).
 const DB_FILENAME: &str = "app.db";
@@ -22,10 +21,27 @@ const WORKSPACE_CHANGED: &str = "workspace-changed";
 
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
 /// registry commands are short, serial operations. `watchers` keeps one live FS
-/// watcher per watched workspace path; dropping an entry releases its watch.
+/// watcher per registered project (ADR-006): the set is started at launch and
+/// reconciled as projects are added and removed, so the project list's status
+/// lines stay live (R11) — not just the open project's views.
 struct AppState {
     store: Mutex<Store>,
-    watchers: Mutex<HashMap<String, WorkspaceWatcher>>,
+    watchers: Mutex<WatcherSet>,
+}
+
+/// Start (or replace) the watcher for `path`, emitting `WORKSPACE_CHANGED` with
+/// the path whenever its files change. Used at launch for every registered
+/// project and when one is added. A path that cannot be watched is skipped (its
+/// folder is gone or was never a real workspace); the list still shows it with an
+/// explanatory status from the registry, so this never surfaces an error.
+fn watch_project(app: &tauri::AppHandle, watchers: &mut WatcherSet, path: &str) {
+    let app = app.clone();
+    let event_path = path.to_string();
+    watchers.watch(path, move || {
+        move || {
+            let _ = app.emit(WORKSPACE_CHANGED, event_path.clone());
+        }
+    });
 }
 
 #[tauri::command]
@@ -36,19 +52,35 @@ fn list_projects(state: tauri::State<'_, AppState>) -> Result<Vec<ProjectEntry>,
 
 #[tauri::command]
 fn open_project(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     name: String,
 ) -> Result<ProjectEntry, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    let now = now_iso8601();
-    registry::open_project(&store, &path, &name, &now).map_err(|e| e.to_string())
+    let entry = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let now = now_iso8601();
+        registry::open_project(&store, &path, &name, &now).map_err(|e| e.to_string())?
+    };
+    // A newly added project joins the watched set (ADR-006).
+    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
+    watch_project(&app, &mut watchers, &path);
+    Ok(entry)
 }
 
 #[tauri::command]
-fn remove_project(state: tauri::State<'_, AppState>, path: String) -> Result<bool, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    registry::remove_project(&store, &path).map_err(|e| e.to_string())
+fn remove_project(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<bool, String> {
+    let removed = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        registry::remove_project(&store, &path).map_err(|e| e.to_string())?
+    };
+    // Stop watching a project once it leaves the registry (ADR-006).
+    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
+    watchers.unwatch(&path);
+    Ok(removed)
 }
 
 /// Create a new project: scaffold the folder with the plugin's `specloop-init`,
@@ -57,6 +89,7 @@ fn remove_project(state: tauri::State<'_, AppState>, path: String) -> Result<boo
 /// if set (the settings override seam; a full settings UI comes later).
 #[tauri::command]
 fn new_project(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
     name: String,
@@ -66,9 +99,15 @@ fn new_project(
         .map_err(|e| e.to_string())?;
     init::new_project(&init_bin, &path).map_err(|e| e.to_string())?;
 
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    let now = now_iso8601();
-    registry::open_project(&store, &path, &name, &now).map_err(|e| e.to_string())
+    let entry = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let now = now_iso8601();
+        registry::open_project(&store, &path, &name, &now).map_err(|e| e.to_string())?
+    };
+    // The freshly scaffolded project joins the watched set (ADR-006).
+    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
+    watch_project(&app, &mut watchers, &path);
+    Ok(entry)
 }
 
 /// Read the full Specloop workspace at `path` (spec/design markdown, tasks,
@@ -79,42 +118,6 @@ fn new_project(
 #[tauri::command]
 fn read_workspace(path: String) -> Result<workspace::Workspace, String> {
     workspace::read_workspace(std::path::Path::new(&path)).map_err(|e| e.to_string())
-}
-
-/// Start watching the workspace at `path` for changes (R11). While watching, the
-/// backend emits a `workspace-changed` event (payload: the path) at most once per
-/// debounce window whenever `docs/`, `tasks/` or `files/.loop-signal` change, so
-/// the open views refetch without a reload. Calling it again for the same path
-/// replaces the existing watcher. Errors (e.g. the folder is not readable) surface
-/// as `Err(String)`.
-#[tauri::command]
-fn start_watching(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<(), String> {
-    let app = app.clone();
-    let event_path = path.clone();
-    let watcher = WorkspaceWatcher::start(std::path::Path::new(&path), move || {
-        // A watch change: tell the frontend which workspace moved.
-        let _ = app.emit(WORKSPACE_CHANGED, event_path.clone());
-    })
-    .map_err(|e| e.to_string())?;
-
-    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
-    // Replacing drops the previous watcher, releasing its watch.
-    watchers.insert(path, watcher);
-    Ok(())
-}
-
-/// Stop watching the workspace at `path` (R11): called when a project is closed
-/// or removed. Dropping the stored watcher releases the underlying FS watch. A
-/// no-op if the path was not being watched.
-#[tauri::command]
-fn stop_watching(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
-    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
-    watchers.remove(&path); // drop releases the watch
-    Ok(())
 }
 
 /// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
@@ -150,9 +153,22 @@ pub fn run() {
             let db_path = app.path().app_data_dir()?.join(DB_FILENAME);
             let store = Store::open(&db_path)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+
+            // Watch every registered project for the app's lifetime (ADR-006), so
+            // the project list's status lines stay live without a project being
+            // open. Paths whose folders are gone are skipped (no watcher, but still
+            // listed with an explanatory status).
+            let mut watchers = WatcherSet::new();
+            if let Ok(projects) = registry::list_projects(&store) {
+                let handle = app.handle().clone();
+                for p in &projects {
+                    watch_project(&handle, &mut watchers, &p.path);
+                }
+            }
+
             app.manage(AppState {
                 store: Mutex::new(store),
-                watchers: Mutex::new(HashMap::new()),
+                watchers: Mutex::new(watchers),
             });
             Ok(())
         })
@@ -161,9 +177,7 @@ pub fn run() {
             open_project,
             remove_project,
             new_project,
-            read_workspace,
-            start_watching,
-            stop_watching
+            read_workspace
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
