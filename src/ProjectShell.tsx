@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 
 import PlanChat from "./PlanChat";
+import ArchitectureView from "./ArchitectureView";
 import SpecViewer from "./SpecViewer";
 import SpecProposal from "./proposals/SpecProposal";
 import TasksSection from "./TasksSection";
@@ -236,6 +237,32 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
             }}
           />
         </div>
+      );
+    }
+    // R5: the Architecture view renders docs/design.md (part of the workspace read
+    // refetched on workspace-changed) with Mermaid blocks drawn as diagrams. The
+    // empty state asks the agent for the design via the chat.
+    if (planTab === "arch") {
+      if (error) {
+        return (
+          <p role="alert" className="p-6 text-st-blocked">
+            {error}
+          </p>
+        );
+      }
+      if (!workspace) {
+        return <p className="p-6 text-text-3">Loading design…</p>;
+      }
+      return (
+        <ArchitectureView
+          designMarkdown={workspace.design_markdown}
+          onAskForDesign={() => {
+            // Switch to Chat first so PlanChat is mounted and subscribed before it
+            // posts the turn, then hand it the design-review request.
+            setPlanTab("chat");
+            setPendingChat("/specloop:design-review");
+          }}
+        />
       );
     }
     return (

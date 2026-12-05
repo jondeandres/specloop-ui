@@ -318,6 +318,59 @@ body {
   border-top: 1px solid var(--border);
   margin: var(--sp-5) 0;
 }
+
+/* S5 architecture (R5): the design doc scrolls; Mermaid blocks are framed panels
+   that scroll sideways, and a failed block shows a red error header + its source.
+   Token-only (raw-colour scan covers src/). */
+.arch {
+  height: 100%;
+  overflow: auto;
+  padding: var(--sp-6) var(--sp-8) var(--sp-8);
+}
+.arch-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--sp-2);
+}
+.mer {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-4);
+  background: var(--bg-subtle);
+  overflow-x: auto;
+  margin: var(--sp-3) 0;
+}
+.mer svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+.merr {
+  border: 1px solid var(--st-blocked);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  margin: var(--sp-3) 0;
+}
+.merr .eh {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: var(--st-blocked-bg);
+  color: var(--st-blocked);
+  padding: 8px var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.merr-src {
+  margin: 0;
+  padding: var(--sp-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre;
+  overflow-x: auto;
+  background: var(--bg-subtle);
+}
 .margin {
   border-left: 1px solid var(--border);
   background: var(--bg-subtle);

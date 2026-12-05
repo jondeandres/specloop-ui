@@ -2,7 +2,7 @@
   "root": "tests/fixtures/workspaces/in-progress",
   "is_workspace": true,
   "spec_markdown": "# Todo CLI — Specification\n\n> Source of truth for **what** we build. Requirement IDs are stable.\n\n## 1. Overview\n\n**Problem.** A small team tracks todos in scattered notes.\n\n**Goal.** A command-line todo manager with a persistent file store.\n\n**Non-goals.** Sync, multi-user, a GUI.\n\n## 2. Repositories\n\n| name | url | base branch |\n|---|---|---|\n| todo-cli | https://example.com/todo-cli.git | main |\n\n**Project branch:** `todo-cli-v1`\n\n## 3. Requirements\n\n### R1 — Add and list todos\n\n**Acceptance criteria**\n- `todo add \"text\"` appends an item to the store.\n- `todo list` prints every item with its index and done state.\n\n### R2 — Complete a todo\n\n**Acceptance criteria**\n- `todo done <index>` flips the item's done state and persists it.\n\n## 4. Validation\n\n`cargo test` is the regression suite.\n",
-  "design_markdown": null,
+  "design_markdown": "# Todo CLI — Design\n\n> Source of truth for **how** we build it.\n\n## 1. Overview\n\nA single Rust binary over a JSON file store. Commands parse, mutate the store and\npersist it.\n\n## 2. Components\n\n```mermaid\nflowchart LR\n  cli[CLI parser] --> store[JSON store]\n  store --> disk[(todos.json)]\n```\n\n## 3. Loop states\n\nThis block is intentionally malformed so the view can show a parse error.\n\n```mermaid\nstateDiagram-v2\n  idle --> running : Start\n  running -->\n```\n\n## 4. Notes\n\nThe rest of the document keeps rendering when one diagram fails.\n",
   "spec_changes": [],
   "tasks": [
     {
