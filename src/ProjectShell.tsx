@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 
 import PlanChat from "./PlanChat";
+import SpecViewer from "./SpecViewer";
 import TasksSection from "./TasksSection";
 import { onWorkspaceChanged, readWorkspace } from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 import type { Workspace } from "./ipc/types/Workspace";
 
-/** Plan sub-tabs (prototype S2 subnav). Chat is R2; Spec/Architecture come in R3/R5. */
+/** Plan sub-tabs (prototype S2 subnav). Chat is R2; Spec is R3; Architecture is R5. */
 const PLAN_TABS = [
   { id: "chat", label: "Chat" },
   { id: "spec", label: "Spec" },
@@ -109,6 +110,38 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
     </>
   );
 
+  function renderPlanTab() {
+    if (planTab === "chat") {
+      return <PlanChat project={project.path} />;
+    }
+    if (planTab === "spec") {
+      // R3: the spec is part of the workspace read refetched on workspace-changed,
+      // so an external edit re-renders. Empty state when docs/spec.md is missing
+      // links to the chat (switches the sub-tab).
+      if (error) {
+        return (
+          <p role="alert" className="p-6 text-st-blocked">
+            {error}
+          </p>
+        );
+      }
+      if (!workspace) {
+        return <p className="p-6 text-text-3">Loading spec…</p>;
+      }
+      return (
+        <SpecViewer
+          specMarkdown={workspace.spec_markdown}
+          onGoToChat={() => setPlanTab("chat")}
+        />
+      );
+    }
+    return (
+      <div className="grid place-items-center p-10 text-text-3">
+        {PLAN_TABS.find((t) => t.id === planTab)!.label} — coming soon.
+      </div>
+    );
+  }
+
   function renderSection() {
     if (section === "plan") {
       return (
@@ -134,13 +167,7 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
               );
             })}
           </div>
-          {planTab === "chat" ? (
-            <PlanChat project={project.path} />
-          ) : (
-            <div className="grid place-items-center p-10 text-text-3">
-              {PLAN_TABS.find((t) => t.id === planTab)!.label} — coming soon.
-            </div>
-          )}
+          {renderPlanTab()}
         </div>
       );
     }
