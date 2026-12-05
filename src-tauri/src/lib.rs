@@ -1,5 +1,6 @@
 pub mod init;
 pub mod registry;
+pub mod tools;
 pub mod watcher;
 pub mod workspace;
 
@@ -9,6 +10,7 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 use registry::{ProjectEntry, Store};
+use tools::{ShellQuery, ToolOverrides, ToolSettings, CLAUDE_SETTING, NODE_SETTING};
 use watcher::WatcherSet;
 
 /// App data dir filename for the SQLite store (ADR-005).
@@ -27,6 +29,10 @@ const WORKSPACE_CHANGED: &str = "workspace-changed";
 struct AppState {
     store: Mutex<Store>,
     watchers: Mutex<WatcherSet>,
+    /// The login shell's view of the tool paths, queried once at startup and
+    /// cached (ADR-007): one shell spawn, not one per settings read. A settings
+    /// override still wins over this when resolving.
+    shell_query: ShellQuery,
 }
 
 /// Start (or replace) the watcher for `path`, emitting `WORKSPACE_CHANGED` with
@@ -120,6 +126,48 @@ fn read_workspace(path: String) -> Result<workspace::Workspace, String> {
     workspace::read_workspace(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
 
+/// Read the current tool overrides from the store and resolve them against the
+/// cached login-shell query (ADR-007). Returns the resolved paths or a typed
+/// error naming the setting to fix — the settings panel renders either.
+fn resolve_tool_settings(state: &AppState) -> Result<ToolSettings, String> {
+    let overrides = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        ToolOverrides {
+            node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+            claude: store
+                .get_setting(CLAUDE_SETTING)
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default(),
+        }
+    };
+    let result = tools::resolve(&overrides, &state.shell_query);
+    Ok(ToolSettings::from_resolution(overrides, result))
+}
+
+/// Current tool settings: the overrides plus the resolved paths (or the error).
+#[tauri::command]
+fn get_tool_settings(state: tauri::State<'_, AppState>) -> Result<ToolSettings, String> {
+    resolve_tool_settings(&state)
+}
+
+/// Save the tool overrides, then re-resolve and return the new settings. An
+/// empty string clears an override (fall back to the login shell).
+#[tauri::command]
+fn set_tool_settings(
+    state: tauri::State<'_, AppState>,
+    node: String,
+    claude: String,
+) -> Result<ToolSettings, String> {
+    {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.set_setting(NODE_SETTING, node.trim()).map_err(|e| e.to_string())?;
+        store
+            .set_setting(CLAUDE_SETTING, claude.trim())
+            .map_err(|e| e.to_string())?;
+    }
+    resolve_tool_settings(&state)
+}
+
 /// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
 /// is discovered. Falls back to an unlikely path if the home dir is unknown, so
 /// discovery simply finds nothing rather than panicking.
@@ -166,9 +214,16 @@ pub fn run() {
                 }
             }
 
+            // Ask the login shell for the tool paths once at startup and cache
+            // the result (ADR-007). A failure here is not fatal: resolution
+            // falls back to an empty query, and the settings panel shows a
+            // missing-tool error the user can fix with an override.
+            let shell_query = tools::query_login_shell().unwrap_or_default();
+
             app.manage(AppState {
                 store: Mutex::new(store),
                 watchers: Mutex::new(watchers),
+                shell_query,
             });
             Ok(())
         })
@@ -177,7 +232,9 @@ pub fn run() {
             open_project,
             remove_project,
             new_project,
-            read_workspace
+            read_workspace,
+            get_tool_settings,
+            set_tool_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

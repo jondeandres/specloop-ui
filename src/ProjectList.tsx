@@ -24,7 +24,13 @@ function basename(path: string): string {
  * list" drops only the registry entry; clicking a listed project opens its shell
  * (the parent swaps it in).
  */
-export default function ProjectList({ onOpen }: { onOpen: (project: ProjectEntry) => void }) {
+export default function ProjectList({
+  onOpen,
+  onSettings,
+}: {
+  onOpen: (project: ProjectEntry) => void;
+  onSettings: () => void;
+}) {
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -89,6 +95,9 @@ export default function ProjectList({ onOpen }: { onOpen: (project: ProjectEntry
         <h1 style={{ margin: 0 }}>Specloop UI</h1>
         <button onClick={handleNew}>New project</button>
         <button onClick={handleOpen}>Open project</button>
+        <button onClick={onSettings} style={{ marginLeft: "auto" }}>
+          Settings
+        </button>
       </header>
 
       {error && (

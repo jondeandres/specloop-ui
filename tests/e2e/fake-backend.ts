@@ -14,6 +14,7 @@ import { emit } from "@tauri-apps/api/event";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
+import type { ToolSettings } from "../../src/ipc/types/ToolSettings";
 import type { Workspace } from "../../src/ipc/types/Workspace";
 import {
   EMPTY_FOLDER_PATH,
@@ -135,6 +136,70 @@ let nextFolderPick: string | null = null;
 // open view refetches and sees the new data. Empty = serve the fixture snapshot.
 const workspaceOverrides = new Map<string, Workspace>();
 
+// ADR-007 (tool resolver). The login shell's view of the tool paths + node
+// version, stand-in for `tools::query_login_shell`; a spec seeds it with
+// `setFakeShellQuery` to drive the resolved/missing/too-old cases. The overrides
+// are the persisted `settings` rows. `resolveToolSettings` mirrors the Rust
+// `tools::resolve` (override wins; else the shell result; node must be >= 20).
+const MIN_NODE_MAJOR = 20;
+type FakeShellQuery = { node: string | null; claude: string | null; nodeVersion: string | null };
+const defaultShellQuery = (): FakeShellQuery => ({
+  node: "/usr/local/bin/node",
+  claude: "/usr/local/bin/claude",
+  nodeVersion: "v20.18.1",
+});
+let shellQuery: FakeShellQuery = defaultShellQuery();
+let toolOverrides = { node: "", claude: "" };
+
+function parseNodeMajor(version: string | null): number | null {
+  if (!version) return null;
+  const major = version.trim().replace(/^v/, "").split(".")[0];
+  const n = Number(major);
+  return Number.isInteger(n) ? n : null;
+}
+
+/** Mirror of `tools::resolve` + `ToolSettings::from_resolution`. */
+function resolveToolSettings(): ToolSettings {
+  const overrides = { node: toolOverrides.node.trim(), claude: toolOverrides.claude.trim() };
+
+  function resolveOne(override: string, shell: string | null, setting: string): string {
+    if (override) return override;
+    const v = shell?.trim();
+    if (v) return v;
+    throw { kind: "missing_tool" as const, tool: setting, setting };
+  }
+
+  try {
+    const node = resolveOne(overrides.node, shellQuery.node, "node");
+    const claude = resolveOne(overrides.claude, shellQuery.claude, "claude");
+    if (!overrides.node) {
+      const major = parseNodeMajor(shellQuery.nodeVersion);
+      if (major === null) {
+        return {
+          overrides,
+          paths: null,
+          error: { kind: "shell_failed", message: "could not read node's version" },
+        };
+      }
+      if (major < MIN_NODE_MAJOR) {
+        return {
+          overrides,
+          paths: null,
+          error: {
+            kind: "node_too_old",
+            found: (shellQuery.nodeVersion ?? "").trim(),
+            minimum: MIN_NODE_MAJOR,
+            setting: "node",
+          },
+        };
+      }
+    }
+    return { overrides, paths: { node, claude }, error: null };
+  } catch (e) {
+    return { overrides, paths: null, error: e as ToolSettings["error"] };
+  }
+}
+
 /**
  * Pure-ish command router. Registry commands read/write the module-level state
  * above; the fixture commands (`ping`, `list_fixture_workspaces`,
@@ -214,6 +279,17 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return entryFor(path, name);
     }
 
+    // Tool resolver / settings (task 011, ADR-007).
+    case "get_tool_settings":
+      return resolveToolSettings();
+    case "set_tool_settings": {
+      toolOverrides = {
+        node: String(args?.node ?? "").trim(),
+        claude: String(args?.claude ?? "").trim(),
+      };
+      return resolveToolSettings();
+    }
+
     // Dialog plugin: the folder picker. The e2e seeds the pick via
     // `setNextFolderPick`; `null` means the user cancelled.
     case "plugin:dialog|open":
@@ -256,11 +332,22 @@ export function emitWorkspaceChanged(path: string): Promise<void> {
   return emit("workspace-changed", path);
 }
 
+/**
+ * ADR-007: seed what the (fake) login shell reports for the tool paths, driving
+ * the resolved / missing-tool / too-old cases. `null` for a path means the shell
+ * did not find that tool. Saved overrides still win when resolving.
+ */
+export function setFakeShellQuery(query: Partial<FakeShellQuery>): void {
+  shellQuery = { ...defaultShellQuery(), ...query };
+}
+
 /** Clear the registry (memory + localStorage), dialog pick and overrides. */
 export function resetFakeBackend(): void {
   addSeq = 0;
   nextFolderPick = null;
   workspaceOverrides.clear();
+  shellQuery = defaultShellQuery();
+  toolOverrides = { node: "", claude: "" };
   saveRegistry([]);
 }
 

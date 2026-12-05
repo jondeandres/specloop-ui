@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { ProjectEntry } from "./types/ProjectEntry";
+import type { ToolSettings } from "./types/ToolSettings";
 import type { Workspace } from "./types/Workspace";
 
 /** Event name the backend emits when a watched workspace changes on disk (R11). */
@@ -46,6 +47,23 @@ export function newProject(path: string, name: string): Promise<ProjectEntry> {
  */
 export function readWorkspace(path: string): Promise<Workspace> {
   return invoke<Workspace>("read_workspace", { path });
+}
+
+/**
+ * Current tool settings (ADR-007): the user's `node`/`claude` overrides plus the
+ * resolved paths, or a typed error naming the setting to fix. The settings panel
+ * renders either the resolved paths or the error.
+ */
+export function getToolSettings(): Promise<ToolSettings> {
+  return invoke<ToolSettings>("get_tool_settings");
+}
+
+/**
+ * Save the `node`/`claude` path overrides (empty string clears an override, so
+ * the login shell is used), then re-resolve and return the new settings.
+ */
+export function setToolSettings(node: string, claude: string): Promise<ToolSettings> {
+  return invoke<ToolSettings>("set_tool_settings", { node, claude });
 }
 
 /**

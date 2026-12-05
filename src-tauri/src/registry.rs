@@ -19,7 +19,8 @@ use ts_rs::TS;
 use crate::workspace::{read_workspace, LoopSignal};
 
 /// Current schema version. Bump and add a migration step when the schema changes.
-const SCHEMA_VERSION: i64 = 1;
+/// v2 adds the `settings` key/value table (tool-path overrides, ADR-007).
+const SCHEMA_VERSION: i64 = 2;
 
 /// One project in the registry, with the one-line status the list screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -121,9 +122,45 @@ impl Store {
                 [],
             )?;
         }
+        if version < 2 {
+            // Settings key/value store (tool-path overrides, ADR-007). Added
+            // without touching `projects`, so upgrading a v1 DB keeps its rows.
+            self.conn.execute(
+                "CREATE TABLE settings (
+                    key   TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL
+                )",
+                [],
+            )?;
+        }
         // `user_version` only takes a literal, not a bound parameter.
         self.conn
             .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        Ok(())
+    }
+
+    /// Read a setting, or `None` if unset. Used for the tool-path overrides.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, RegistryError> {
+        let value = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get::<_, String>(0)
+            })
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })?;
+        Ok(value)
+    }
+
+    /// Set (or clear, with an empty value) a setting.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), RegistryError> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )?;
         Ok(())
     }
 
@@ -345,6 +382,79 @@ mod tests {
         let projects = list_projects(&store).unwrap();
         assert_eq!(projects.len(), 1, "same path is one entry");
         assert_eq!(projects[0].name, "Renamed");
+    }
+
+    #[test]
+    fn settings_round_trip_and_default_to_none() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.get_setting("node").unwrap(), None);
+        store.set_setting("node", "/opt/node").unwrap();
+        assert_eq!(store.get_setting("node").unwrap(), Some("/opt/node".to_string()));
+        // Overwriting replaces, not duplicates.
+        store.set_setting("node", "/usr/bin/node").unwrap();
+        assert_eq!(
+            store.get_setting("node").unwrap(),
+            Some("/usr/bin/node".to_string())
+        );
+        // An empty value clears the override (resolver treats it as unset).
+        store.set_setting("node", "").unwrap();
+        assert_eq!(store.get_setting("node").unwrap(), Some(String::new()));
+    }
+
+    #[test]
+    fn migrating_a_v1_database_to_v2_keeps_projects_and_adds_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "specloop-migrate-test-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let db = dir.join("app.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Lay down a v1 database by hand: the original v1 schema, a project row,
+        // and user_version = 1 (what the previous app version left behind).
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute(
+                "CREATE TABLE projects (
+                    path     TEXT PRIMARY KEY NOT NULL,
+                    name     TEXT NOT NULL,
+                    added_at TEXT NOT NULL
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projects (path, name, added_at) VALUES (?1, ?2, ?3)",
+                (&fixture("done"), "Done", "2026-12-05T10:00"),
+            )
+            .unwrap();
+            conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        }
+
+        // Opening with the current Store runs the v1 -> v2 migration.
+        let store = Store::open(&db).unwrap();
+
+        // The project survived the upgrade.
+        let projects = list_projects(&store).unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "Done");
+
+        // The settings table now exists and is usable.
+        assert_eq!(store.get_setting("node").unwrap(), None);
+        store.set_setting("node", "/opt/node").unwrap();
+        assert_eq!(store.get_setting("node").unwrap(), Some("/opt/node".to_string()));
+
+        // user_version was bumped to 2.
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
