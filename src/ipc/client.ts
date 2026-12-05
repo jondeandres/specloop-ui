@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { ChatMessage } from "./types/ChatMessage";
 import type { ProjectEntry } from "./types/ProjectEntry";
 import type { Theme } from "./types/Theme";
 import type { ToolSettings } from "./types/ToolSettings";
@@ -13,6 +14,11 @@ import type { Workspace } from "./types/Workspace";
 
 /** Event name the backend emits when a watched workspace changes on disk (R11). */
 export const WORKSPACE_CHANGED = "workspace-changed";
+
+/** Plan-chat stream events (R2): a streamed chunk, turn end, turn error. */
+export const PLAN_CHAT_DELTA = "plan-chat-delta";
+export const PLAN_CHAT_DONE = "plan-chat-done";
+export const PLAN_CHAT_ERROR = "plan-chat-error";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -108,4 +114,65 @@ export function onAnyWorkspaceChanged(
   onChange: (path: string) => void,
 ): Promise<() => void> {
   return listen<string>(WORKSPACE_CHANGED, (event) => onChange(event.payload));
+}
+
+// --- Plan chat (R2) ---------------------------------------------------------
+
+/** The stored plan conversation for a project (oldest first). */
+export function readPlanChat(project: string): Promise<ChatMessage[]> {
+  return invoke<ChatMessage[]>("read_plan_chat", { project });
+}
+
+/**
+ * Send a user message to the project's plan session. The backend persists it,
+ * returns the stored user message, and streams the agent's reply back as
+ * `plan-chat-*` events. Rejects if the agent (node/claude) cannot be resolved.
+ */
+export function sendPlanChat(project: string, text: string): Promise<ChatMessage> {
+  return invoke<ChatMessage>("send_plan_chat", { project, text });
+}
+
+/** Cancel the in-flight plan turn for a project (no-op if nothing is running). */
+export function cancelPlanChat(project: string): Promise<void> {
+  return invoke<void>("cancel_plan_chat", { project });
+}
+
+/** Payload of a `plan-chat-delta` event. */
+export interface PlanChatDelta {
+  project: string;
+  text: string;
+}
+
+/** Payload of a `plan-chat-done` / `plan-chat-error` event. */
+export interface PlanChatEnd {
+  project: string;
+  message?: string;
+}
+
+/**
+ * Subscribe to a project's plan-chat stream. `onDelta` fires per streamed chunk,
+ * `onDone` when the turn finishes, `onError` on a failed turn. Each callback is
+ * filtered to `project`. Returns a promise of a single unlisten function that
+ * detaches all three.
+ */
+export function onPlanChat(
+  project: string,
+  handlers: {
+    onDelta: (text: string) => void;
+    onDone: () => void;
+    onError: (message: string) => void;
+  },
+): Promise<() => void> {
+  const subs = Promise.all([
+    listen<PlanChatDelta>(PLAN_CHAT_DELTA, (e) => {
+      if (e.payload.project === project) handlers.onDelta(e.payload.text);
+    }),
+    listen<PlanChatEnd>(PLAN_CHAT_DONE, (e) => {
+      if (e.payload.project === project) handlers.onDone();
+    }),
+    listen<PlanChatEnd>(PLAN_CHAT_ERROR, (e) => {
+      if (e.payload.project === project) handlers.onError(e.payload.message ?? "The agent turn failed.");
+    }),
+  ]);
+  return subs.then((offs) => () => offs.forEach((off) => off()));
 }

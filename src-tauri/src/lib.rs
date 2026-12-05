@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod init;
 pub mod protocol;
 pub mod supervisor;
@@ -7,12 +8,17 @@ pub mod tools;
 pub mod watcher;
 pub mod workspace;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
 use tauri::{Emitter, Manager};
 
+use chat::ChatRole;
+use protocol::{ChatPayload, Envelope, Message};
 use registry::{ProjectEntry, Store};
+use supervisor::{SpawnConfig, Supervisor, SupervisorEvent};
 use theme::{Theme, THEME_SETTING};
 use tools::{ShellQuery, ToolOverrides, ToolSettings, CLAUDE_SETTING, NODE_SETTING};
 use watcher::WatcherSet;
@@ -25,18 +31,55 @@ const DB_FILENAME: &str = "app.db";
 /// the workspace path so a listener can match its own project.
 const WORKSPACE_CHANGED: &str = "workspace-changed";
 
+/// Plan-chat events the backend emits to the frontend as a turn streams (R2).
+/// Each carries the project path so the open Plan view filters to its own
+/// project. `delta` is a streamed chunk; `done` ends the turn; `error` reports a
+/// failed turn.
+const PLAN_CHAT_DELTA: &str = "plan-chat-delta";
+const PLAN_CHAT_DONE: &str = "plan-chat-done";
+const PLAN_CHAT_ERROR: &str = "plan-chat-error";
+
+/// Env override for the sidecar entry script, so the smoke test (and a future
+/// bundled layout) can point at it explicitly. Defaults to the built
+/// `sidecar/dist/index.js` next to the repo (dev layout).
+const SIDECAR_ENTRY_ENV: &str = "SPECLOOP_SIDECAR_ENTRY";
+
+/// Payload of a `plan-chat-delta` event: a streamed chunk for a project's turn.
+#[derive(Clone, Serialize)]
+struct PlanChatDelta {
+    project: String,
+    text: String,
+}
+
+/// Payload of a `plan-chat-done`/`plan-chat-error` event for a project's turn.
+#[derive(Clone, Serialize)]
+struct PlanChatEnd {
+    project: String,
+    /// Set only on `plan-chat-error`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
-/// registry commands are short, serial operations. `watchers` keeps one live FS
-/// watcher per registered project (ADR-006): the set is started at launch and
-/// reconciled as projects are added and removed, so the project list's status
-/// lines stay live (R11) — not just the open project's views.
+/// registry commands are short, serial operations. Wrapped in an `Arc` so the
+/// sidecar supervisor's reader-thread callback can persist chat turns (R2)
+/// through the same store. `watchers` keeps one live FS watcher per registered
+/// project (ADR-006): the set is started at launch and reconciled as projects
+/// are added and removed, so the project list's status lines stay live (R11) —
+/// not just the open project's views.
 struct AppState {
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
     watchers: Mutex<WatcherSet>,
     /// The login shell's view of the tool paths, queried once at startup and
     /// cached (ADR-007): one shell spawn, not one per settings read. A settings
     /// override still wins over this when resolving.
     shell_query: ShellQuery,
+    /// The one agent sidecar (ADR-008), started lazily on the first plan turn.
+    supervisor: Mutex<Option<Supervisor>>,
+    /// Per-session accumulator of the assistant's streamed text, so the full
+    /// reply is persisted once on `chat_done`. Keyed by session id (= project
+    /// path). Shared with the supervisor callback.
+    pending: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// Start (or replace) the watcher for `path`, emitting `WORKSPACE_CHANGED` with
@@ -193,6 +236,218 @@ fn set_theme(state: tauri::State<'_, AppState>, theme: Theme) -> Result<Theme, S
     Ok(theme)
 }
 
+// --- Plan chat (R2) ---------------------------------------------------------
+
+/// The sidecar entry script. `SPECLOOP_SIDECAR_ENTRY` wins (the smoke test / a
+/// bundled layout); otherwise the built `sidecar/dist/index.js` beside the repo
+/// (dev layout, relative to this crate).
+fn sidecar_entry() -> PathBuf {
+    if let Ok(path) = std::env::var(SIDECAR_ENTRY_ENV) {
+        return PathBuf::from(path);
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("sidecar")
+        .join("dist")
+        .join("index.js")
+}
+
+/// Start the agent sidecar if it is not already running, wiring its events to
+/// the frontend and persisting each finished turn (R2). Idempotent: a running
+/// supervisor is left in place.
+fn ensure_supervisor(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
+    let mut guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    if guard.is_some() {
+        return Ok(());
+    }
+
+    // The sidecar runs on the resolved `node` (ADR-007); a resolver error here
+    // means node is missing/too old — surface it to the user.
+    let node = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let overrides = ToolOverrides {
+            node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+            claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+        };
+        tools::resolve(&overrides, &state.shell_query)
+            .map_err(|e| e.to_string())?
+            .node
+    };
+    let config = SpawnConfig::new(node, vec![sidecar_entry().to_string_lossy().into_owned()]);
+
+    let app = app.clone();
+    let store = Arc::clone(&state.store);
+    let pending = Arc::clone(&state.pending);
+    let supervisor = Supervisor::start(config, move |event| {
+        on_sidecar_event(&app, &store, &pending, event);
+    });
+    *guard = Some(supervisor);
+    Ok(())
+}
+
+/// What a sidecar message means for the frontend: the event name and payload to
+/// emit, if any. Returned by [`apply_sidecar_message`] so the persistence and
+/// routing logic is testable without a running Tauri app.
+enum FrontendEvent {
+    Delta(PlanChatDelta),
+    Done(PlanChatEnd),
+    Error(PlanChatEnd),
+}
+
+/// Apply one decoded sidecar message to the store and accumulator and return the
+/// frontend event to emit (if any). Pure wrt Tauri: the caller emits. A
+/// message's `session` is the project path; a sessionless message (connection
+/// `ready`/`error`) yields nothing. Runs on the supervisor's reader thread.
+fn apply_sidecar_message(
+    store: &Arc<Mutex<Store>>,
+    pending: &Arc<Mutex<HashMap<String, String>>>,
+    env: Envelope,
+) -> Option<FrontendEvent> {
+    let project = env.session.clone()?;
+    match env.message {
+        Message::ChatDelta(p) => {
+            pending
+                .lock()
+                .map(|mut m| m.entry(project.clone()).or_default().push_str(&p.text))
+                .ok();
+            Some(FrontendEvent::Delta(PlanChatDelta { project, text: p.text }))
+        }
+        Message::ChatDone(p) => {
+            let text = pending
+                .lock()
+                .map(|mut m| m.remove(&project).unwrap_or_default())
+                .unwrap_or_default();
+            if let Ok(store) = store.lock() {
+                let now = now_iso8601();
+                let _ = chat::append_message(&store, &project, ChatRole::Assistant, &text, &now);
+                if !p.session_id.is_empty() {
+                    let _ = chat::set_session(&store, &project, &p.session_id);
+                }
+            }
+            Some(FrontendEvent::Done(PlanChatEnd { project, message: None }))
+        }
+        Message::Error(p) => {
+            pending.lock().map(|mut m| m.remove(&project)).ok();
+            Some(FrontendEvent::Error(PlanChatEnd {
+                project,
+                message: Some(p.message),
+            }))
+        }
+        // Host→sidecar messages never arrive here; `ready` needs no action.
+        Message::Ready(_) | Message::Chat(_) | Message::Cancel => None,
+    }
+}
+
+/// Forward one supervisor event to the frontend and persist finished turns. Runs
+/// on the supervisor's reader thread.
+fn on_sidecar_event(
+    app: &tauri::AppHandle,
+    store: &Arc<Mutex<Store>>,
+    pending: &Arc<Mutex<HashMap<String, String>>>,
+    event: SupervisorEvent,
+) {
+    let env = match event {
+        SupervisorEvent::Message(env) => env,
+        // A restart is internal; the UI learns of trouble from an error turn.
+        SupervisorEvent::Exited { .. } => return,
+    };
+    match apply_sidecar_message(store, pending, env) {
+        Some(FrontendEvent::Delta(p)) => {
+            let _ = app.emit(PLAN_CHAT_DELTA, p);
+        }
+        Some(FrontendEvent::Done(p)) => {
+            let _ = app.emit(PLAN_CHAT_DONE, p);
+        }
+        Some(FrontendEvent::Error(p)) => {
+            let _ = app.emit(PLAN_CHAT_ERROR, p);
+        }
+        None => {}
+    }
+}
+
+/// The plan conversation for a project (R2): the stored message log, oldest
+/// first. Reloads on open so the history survives a restart.
+#[tauri::command]
+fn read_plan_chat(
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> Result<Vec<chat::ChatMessage>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    chat::history(&store, &project).map_err(|e| e.to_string())
+}
+
+/// Send a user message to the project's plan session (R2). Persists the user
+/// turn, starts the sidecar if needed, and sends a `chat` turn carrying the
+/// workspace cwd, the resolved `claude` path and the stored resume id. The
+/// assistant's reply streams back as `plan-chat-*` events. Returns the stored
+/// user message so the UI can render it immediately.
+#[tauri::command]
+fn send_plan_chat(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    project: String,
+    text: String,
+) -> Result<chat::ChatMessage, String> {
+    // Resolve the claude path and the resume id, and persist the user turn.
+    let (claude_path, resume, user_message) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let overrides = ToolOverrides {
+            node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+            claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+        };
+        let claude_path = tools::resolve(&overrides, &state.shell_query)
+            .map_err(|e| e.to_string())?
+            .claude;
+        let resume = chat::get_session(&store, &project).map_err(|e| e.to_string())?;
+        let now = now_iso8601();
+        let user_message =
+            chat::append_message(&store, &project, ChatRole::User, &text, &now).map_err(|e| e.to_string())?;
+        (claude_path, resume, user_message)
+    };
+
+    ensure_supervisor(&app, &state)?;
+
+    let env = Envelope::new(
+        req_id(),
+        Some(project.clone()),
+        Message::Chat(ChatPayload {
+            text,
+            cwd: project,
+            claude_path,
+            resume,
+        }),
+    );
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    guard
+        .as_ref()
+        .ok_or("the agent sidecar is not running")?
+        .send(&env)
+        .map_err(|e| e.to_string())?;
+    Ok(user_message)
+}
+
+/// Cancel the in-flight plan turn for a project (R2). A no-op if nothing is
+/// running or the sidecar has not started.
+#[tauri::command]
+fn cancel_plan_chat(state: tauri::State<'_, AppState>, project: String) -> Result<(), String> {
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    if let Some(sup) = guard.as_ref() {
+        let env = Envelope::new(req_id(), Some(project), Message::Cancel);
+        // A send failure here (sidecar between restarts) is not worth surfacing:
+        // there is nothing to cancel.
+        let _ = sup.send(&env);
+    }
+    Ok(())
+}
+
+/// A short request/correlation id for an outgoing envelope. Monotonic per run;
+/// uniqueness within a process is enough (the id only correlates a reply).
+fn req_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(1);
+    format!("req-{}", N.fetch_add(1, Ordering::Relaxed))
+}
+
 /// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
 /// is discovered. Falls back to an unlikely path if the home dir is unknown, so
 /// discovery simply finds nothing rather than panicking.
@@ -224,18 +479,21 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let db_path = app.path().app_data_dir()?.join(DB_FILENAME);
-            let store = Store::open(&db_path)
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            let store = Arc::new(Mutex::new(
+                Store::open(&db_path).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?,
+            ));
 
             // Watch every registered project for the app's lifetime (ADR-006), so
             // the project list's status lines stay live without a project being
             // open. Paths whose folders are gone are skipped (no watcher, but still
             // listed with an explanatory status).
             let mut watchers = WatcherSet::new();
-            if let Ok(projects) = registry::list_projects(&store) {
-                let handle = app.handle().clone();
-                for p in &projects {
-                    watch_project(&handle, &mut watchers, &p.path);
+            if let Ok(projects) = store.lock().map(|s| registry::list_projects(&s)) {
+                if let Ok(projects) = projects {
+                    let handle = app.handle().clone();
+                    for p in &projects {
+                        watch_project(&handle, &mut watchers, &p.path);
+                    }
                 }
             }
 
@@ -246,9 +504,11 @@ pub fn run() {
             let shell_query = tools::query_login_shell().unwrap_or_default();
 
             app.manage(AppState {
-                store: Mutex::new(store),
+                store,
                 watchers: Mutex::new(watchers),
                 shell_query,
+                supervisor: Mutex::new(None),
+                pending: Arc::new(Mutex::new(HashMap::new())),
             });
             Ok(())
         })
@@ -261,7 +521,10 @@ pub fn run() {
             get_tool_settings,
             set_tool_settings,
             get_theme,
-            set_theme
+            set_theme,
+            read_plan_chat,
+            send_plan_chat,
+            cancel_plan_chat
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -269,7 +532,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     /// Path to the shared fixture workspaces (../tests/fixtures/workspaces).
     fn fixtures_dir() -> PathBuf {
@@ -289,5 +554,151 @@ mod tests {
                 "missing fixture workspace: {name}"
             );
         }
+    }
+
+    // --- Plan chat wiring (R2) ---------------------------------------------
+    // These drive the real supervisor against the **fake sidecar** (design.md →
+    // Validation layer 1) and exercise `apply_sidecar_message` — the Tauri-free
+    // persistence + routing seam `on_sidecar_event` calls — so a full turn's
+    // effect on the store is checked without a running app.
+
+    fn fake_sidecar() -> String {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("sidecar")
+            .join("fake")
+            .join("index.js")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn scenario(name: &str) -> String {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("sidecar")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Absolute `node` path (PATH scan), for the same reason as the supervisor
+    /// tests: a concurrent `tools::tests` case transiently rewrites the process
+    /// PATH, so a bare-name spawn can race to ENOENT.
+    fn node_path() -> String {
+        use std::sync::OnceLock;
+        static NODE: OnceLock<String> = OnceLock::new();
+        NODE.get_or_init(|| {
+            for _ in 0..50 {
+                let path = std::env::var("PATH").unwrap_or_default();
+                for dir in std::env::split_paths(&path) {
+                    let candidate = dir.join("node");
+                    if candidate.is_file() {
+                        return candidate.to_string_lossy().into_owned();
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            "node".to_string()
+        })
+        .clone()
+    }
+
+    /// AC: a user message plus the agent's reply round-trip through the sidecar;
+    /// the assistant text and the SDK session id are persisted (survive restart),
+    /// and the host passes the stored id back as `resume` on the next turn.
+    #[test]
+    fn a_plan_turn_persists_the_reply_and_session_id() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let project = "/ws/plan-proj".to_string();
+
+        // Persist the user turn, as send_plan_chat does.
+        {
+            let s = store.lock().unwrap();
+            chat::append_message(&s, &project, ChatRole::User, "Add R12", "t0").unwrap();
+        }
+
+        // Wire the supervisor's callback to the Tauri-free seam.
+        let store_cb = Arc::clone(&store);
+        let pending_cb = Arc::clone(&pending);
+        let done = Arc::new(Mutex::new(false));
+        let done_cb = Arc::clone(&done);
+        let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("plan-chat.jsonl")]);
+        let sup = Supervisor::start(config, move |event| {
+            if let SupervisorEvent::Message(env) = event {
+                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, env) {
+                    if matches!(ev, FrontendEvent::Done(_)) {
+                        *done_cb.lock().unwrap() = true;
+                    }
+                }
+            }
+        });
+
+        // Wait for `ready`, then send a chat; the fake replies with a delta + done.
+        std::thread::sleep(Duration::from_millis(300));
+        sup.send(&Envelope::new(
+            req_id(),
+            Some(project.clone()),
+            Message::Chat(ChatPayload {
+                text: "Add R12".to_string(),
+                cwd: project.clone(),
+                claude_path: "/usr/bin/claude".to_string(),
+                resume: None,
+            }),
+        ))
+        .unwrap();
+
+        // Wait for the turn to finish.
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if *done.lock().unwrap() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(*done.lock().unwrap(), "turn did not finish");
+
+        // The reply is persisted after the user message, and the session id is stored.
+        let s = store.lock().unwrap();
+        let log = chat::history(&s, &project).unwrap();
+        assert_eq!(log.len(), 2, "user + assistant");
+        assert_eq!(log[0].role, ChatRole::User);
+        assert_eq!(log[1].role, ChatRole::Assistant);
+        assert_eq!(log[1].text, "Drafting R12.");
+        assert_eq!(chat::get_session(&s, &project).unwrap(), Some("sdk-sess-7".to_string()));
+    }
+
+    /// A session error ends the turn with an error event and leaves no partial
+    /// assistant message; the pending accumulator is cleared.
+    #[test]
+    fn a_session_error_yields_an_error_event_and_no_assistant_message() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let project = "/ws/err".to_string();
+        // A stray delta then an error for the same session.
+        apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new(
+                "r1",
+                Some(project.clone()),
+                Message::ChatDelta(protocol::ChatDeltaPayload { text: "partial".into() }),
+            ),
+        );
+        let ev = apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new(
+                "r1",
+                Some(project.clone()),
+                Message::Error(protocol::ErrorPayload { message: "claude failed".into() }),
+            ),
+        );
+        assert!(matches!(ev, Some(FrontendEvent::Error(_))));
+        let s = store.lock().unwrap();
+        assert!(chat::history(&s, &project).unwrap().is_empty(), "no assistant message on error");
+        assert!(pending.lock().unwrap().get(&project).is_none(), "accumulator cleared");
     }
 }

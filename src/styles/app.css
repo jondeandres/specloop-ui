@@ -176,3 +176,43 @@ body {
   font-size: var(--fs-md);
   width: 100%;
 }
+
+/* Plan chat (R2, prototype S2). The streaming caret and busy spinner; both are
+   token-driven and animate only when the user has not asked to reduce motion. */
+.caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  background: var(--text);
+  vertical-align: -2px;
+  margin-left: 2px;
+}
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+}
+@keyframes specloop-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes specloop-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .caret {
+    animation: specloop-blink 1s steps(2) infinite;
+  }
+  .spinner {
+    animation: specloop-spin 1s linear infinite;
+  }
+}

@@ -11,6 +11,9 @@
 import type { Envelope } from "./Envelope.js";
 import type { Message } from "./Message.js";
 
+export type { Envelope } from "./Envelope.js";
+export type { Message } from "./Message.js";
+
 /** Current protocol version. Must match Rust `protocol::PROTOCOL_VERSION`. */
 export const PROTOCOL_VERSION = 1;
 
@@ -59,7 +62,7 @@ export function isEnvelope(value: unknown): value is Envelope {
 }
 
 /** The known `type` tags of [`Message`]. Kept in step with the Rust enum. */
-const MESSAGE_TYPES = ["ready", "chat", "cancel", "chat_delta", "error"] as const;
+const MESSAGE_TYPES = ["ready", "chat", "cancel", "chat_delta", "chat_done", "error"] as const;
 
 function isMessageType(value: unknown): value is (typeof MESSAGE_TYPES)[number] {
   return typeof value === "string" && (MESSAGE_TYPES as readonly string[]).includes(value);

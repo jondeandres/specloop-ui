@@ -12,6 +12,7 @@
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
+import type { ChatMessage } from "../../src/ipc/types/ChatMessage";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
 import type { Theme } from "../../src/ipc/types/Theme";
@@ -148,6 +149,37 @@ function saveTheme(theme: Theme): void {
   memTheme = theme;
   if (hasLocalStorage()) globalThis.localStorage.setItem(THEME_KEY, theme);
 }
+
+// R2 (plan chat). Per-project message log + stored SDK session id, standing in
+// for the real SQLite `chat_messages`/`chat_sessions` (persisted in localStorage
+// so a page reload re-reads the history, the UI-layer analogue of surviving a
+// restart). `nextChatReply` scripts the agent's streamed reply for the next
+// `send_plan_chat`: its deltas + done are emitted as `plan-chat-*` events, and
+// its `session_id` becomes the stored resume id — so a spec can drive streaming,
+// resume and cancel. `lastResume` records the resume id the last send used, so a
+// spec can assert the stored session id was passed back.
+const CHAT_KEY = "specloop-fake-chat";
+type ChatStore = { messages: Record<string, ChatMessage[]>; sessions: Record<string, string> };
+let memChat: ChatStore = { messages: {}, sessions: {} };
+
+function loadChat(): ChatStore {
+  if (!hasLocalStorage()) return memChat;
+  const raw = globalThis.localStorage.getItem(CHAT_KEY);
+  return raw ? (JSON.parse(raw) as ChatStore) : { messages: {}, sessions: {} };
+}
+
+function saveChat(store: ChatStore): void {
+  memChat = store;
+  if (hasLocalStorage()) globalThis.localStorage.setItem(CHAT_KEY, JSON.stringify(store));
+}
+
+type ChatReply = { deltas: string[]; session_id: string };
+let nextChatReply: ChatReply = { deltas: ["Hello", " there"], session_id: "sdk-sess-1" };
+let lastResume: string | null = null;
+// When true, `cancel_plan_chat` was called before the current turn streamed its
+// `done`; the fake then suppresses that turn's `done` (the real backend's abort
+// ends the turn with no `chat_done`).
+let cancelled = false;
 
 // R11: per-path workspace overrides. When set, `read_workspace` returns the
 // override instead of the fixture snapshot — this is how an e2e simulates the
@@ -320,6 +352,34 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return value;
     }
 
+    // Plan chat (task 016, R2). `read_plan_chat` returns the stored log;
+    // `send_plan_chat` persists the user turn and streams the scripted reply
+    // back as `plan-chat-*` events; `cancel_plan_chat` ends the turn early.
+    case "read_plan_chat": {
+      const project = String(args?.project ?? "");
+      return loadChat().messages[project] ?? [];
+    }
+    case "send_plan_chat": {
+      const project = String(args?.project ?? "");
+      const text = String(args?.text ?? "");
+      const store = loadChat();
+      lastResume = store.sessions[project] ?? null;
+      cancelled = false;
+      const userMessage: ChatMessage = { role: "user", text, at: "t" };
+      store.messages[project] = [...(store.messages[project] ?? []), userMessage];
+      saveChat(store);
+      // Streaming the reply is only meaningful where Tauri events fire (the
+      // browser/e2e). In the Node contract tests there is no `window`, so skip
+      // it — persistence above is enough and a stray async stream would race
+      // across tests.
+      if (typeof window !== "undefined") void streamReply(project);
+      return userMessage;
+    }
+    case "cancel_plan_chat": {
+      cancelled = true;
+      return null;
+    }
+
     // Dialog plugin: the folder picker. The e2e seeds the pick via
     // `setNextFolderPick`; `null` means the user cancelled.
     case "plugin:dialog|open":
@@ -363,6 +423,63 @@ export function emitWorkspaceChanged(path: string): Promise<void> {
 }
 
 /**
+ * Stream the scripted reply for a project's turn as `plan-chat-*` events, as the
+ * real backend does from the sidecar stream: one `plan-chat-delta` per chunk,
+ * then `plan-chat-done` (persisting the assistant message + the SDK session id).
+ * If `cancel_plan_chat` was called first, the turn ends with no `done` — exactly
+ * like the real backend's aborted turn.
+ */
+async function streamReply(project: string): Promise<void> {
+  const reply = nextChatReply;
+  for (const text of reply.deltas) {
+    if (cancelled) return;
+    await emitEvent("plan-chat-delta", { project, text });
+    // Yield so the UI renders each delta (observable streaming).
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  if (cancelled) return;
+  const store = loadChat();
+  store.messages[project] = [
+    ...(store.messages[project] ?? []),
+    { role: "assistant", text: reply.deltas.join(""), at: "t" },
+  ];
+  store.sessions[project] = reply.session_id;
+  saveChat(store);
+  await emitEvent("plan-chat-done", { project });
+}
+
+/**
+ * Emit a Tauri event, tolerating the Node-only contract-test environment where
+ * `window` (and so Tauri's `emit`) is absent: there we persist state but skip
+ * the event. In the browser (e2e) events fire for real.
+ */
+async function emitEvent(name: string, payload: unknown): Promise<void> {
+  try {
+    await emit(name, payload);
+  } catch {
+    // No `window` (contract/node run): the persistence above is enough.
+  }
+}
+
+/** Script the agent's reply for the next `send_plan_chat` (R2 streaming). */
+export function setNextChatReply(reply: { deltas: string[]; session_id: string }): void {
+  nextChatReply = reply;
+}
+
+/** The resume (SDK session) id the last `send_plan_chat` would have passed. */
+export function lastChatResume(): string | null {
+  return lastResume;
+}
+
+/** Seed a project's stored conversation (history reload / resume tests). */
+export function seedChat(project: string, messages: ChatMessage[], sessionId?: string): void {
+  const store = loadChat();
+  store.messages[project] = messages;
+  if (sessionId) store.sessions[project] = sessionId;
+  saveChat(store);
+}
+
+/**
  * ADR-007: seed what the (fake) login shell reports for the tool paths, driving
  * the resolved / missing-tool / too-old cases. `null` for a path means the shell
  * did not find that tool. Saved overrides still win when resolving.
@@ -378,8 +495,12 @@ export function resetFakeBackend(): void {
   workspaceOverrides.clear();
   shellQuery = defaultShellQuery();
   toolOverrides = { node: "", claude: "" };
+  nextChatReply = { deltas: ["Hello", " there"], session_id: "sdk-sess-1" };
+  lastResume = null;
+  cancelled = false;
   saveRegistry([]);
   saveTheme("system");
+  saveChat({ messages: {}, sessions: {} });
 }
 
 /**

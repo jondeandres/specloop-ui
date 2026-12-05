@@ -20,7 +20,8 @@ use crate::workspace::{read_workspace, LoopSignal};
 
 /// Current schema version. Bump and add a migration step when the schema changes.
 /// v2 adds the `settings` key/value table (tool-path overrides, ADR-007).
-const SCHEMA_VERSION: i64 = 2;
+/// v3 adds the plan-chat tables (`chat_messages`, `chat_sessions`), R2.
+const SCHEMA_VERSION: i64 = 3;
 
 /// One project in the registry, with the one-line status the list screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -133,10 +134,40 @@ impl Store {
                 [],
             )?;
         }
+        if version < 3 {
+            // Plan chat (R2): one ordered message log per project and the stored
+            // SDK session id used to resume the agent. Keyed by project path, so
+            // the history and the agent's context survive a restart. Added
+            // without touching earlier tables, so an upgrade keeps its rows.
+            self.conn.execute(
+                "CREATE TABLE chat_messages (
+                    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project TEXT NOT NULL,
+                    role    TEXT NOT NULL,
+                    text    TEXT NOT NULL,
+                    at      TEXT NOT NULL
+                )",
+                [],
+            )?;
+            self.conn.execute(
+                "CREATE TABLE chat_sessions (
+                    project    TEXT PRIMARY KEY NOT NULL,
+                    session_id TEXT NOT NULL
+                )",
+                [],
+            )?;
+        }
         // `user_version` only takes a literal, not a bound parameter.
         self.conn
             .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(())
+    }
+
+    /// The underlying connection, for sibling modules that own their own tables
+    /// (e.g. the plan-chat store in `chat.rs`). Short, serial operations behind
+    /// the same `AppState` mutex as the registry commands.
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     /// Read a setting, or `None` if unset. Used for the tool-path overrides.
@@ -446,12 +477,12 @@ mod tests {
         store.set_setting("node", "/opt/node").unwrap();
         assert_eq!(store.get_setting("node").unwrap(), Some("/opt/node".to_string()));
 
-        // user_version was bumped to 2.
+        // user_version was bumped to the current schema (v1 → latest in one open).
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, SCHEMA_VERSION);
 
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

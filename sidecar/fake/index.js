@@ -6,10 +6,14 @@
 //
 // Scenario directives (one JSON object per line in the scenario file):
 //   { "emit":    <Envelope> }              write this line to stdout on startup
-//   { "on_chat": { "text": "<reply>" } }   per host `chat`, reply with a
+//   { "on_chat": { "text": "<reply>", "session_id"?: "<id>" } }
+//                                          per host `chat`, reply with a
 //                                          `chat_delta` echoing the request's
 //                                          id + session (so the supervisor can
-//                                          route it back)
+//                                          route it back). When `session_id` is
+//                                          set, finish the turn with a
+//                                          `chat_done` carrying it (R2: the host
+//                                          persists it as the resume id).
 //   { "exit":    { "code": <number> } }    flush, then exit (to test crash +
 //                                          restart)
 //
@@ -45,7 +49,7 @@ function run(scenarioPath) {
     } else if ("exit" in d) {
       process.exit(d.exit.code);
     } else if ("on_chat" in d) {
-      chatReplies.push(d.on_chat.text);
+      chatReplies.push(d.on_chat);
     }
   }
 
@@ -65,14 +69,23 @@ function run(scenarioPath) {
       return;
     }
     if (env.type === "chat") {
-      for (const text of chatReplies) {
+      for (const reply of chatReplies) {
         send({
           v: PROTOCOL_VERSION,
           id: env.id,
           session: env.session,
           type: "chat_delta",
-          payload: { text },
+          payload: { text: reply.text },
         });
+        if (reply.session_id) {
+          send({
+            v: PROTOCOL_VERSION,
+            id: env.id,
+            session: env.session,
+            type: "chat_done",
+            payload: { session_id: reply.session_id },
+          });
+        }
       }
     }
   });

@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","session_id":"sess-abc"}
+{"type":"stream_event","session_id":"sess-abc","event":{"type":"content_block_start","index":0}}
+{"type":"stream_event","session_id":"sess-abc","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}
+{"type":"stream_event","session_id":"sess-abc","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":", "}}}
+{"type":"stream_event","session_id":"sess-abc","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"world"}}}
+{"type":"assistant","session_id":"sess-abc","message":{"role":"assistant","content":[{"type":"text","text":"Hello, world"}]}}
+{"type":"result","subtype":"success","session_id":"sess-abc","result":"Hello, world"}

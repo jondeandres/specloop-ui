@@ -394,7 +394,7 @@ mod tests {
         sup.send(&Envelope::new(
             "req-1",
             Some("plan".to_string()),
-            Message::Chat(ChatPayload { text: "ping".to_string() }),
+            Message::Chat(ChatPayload { text: "ping".to_string(), ..Default::default() }),
         ))
         .unwrap();
 

@@ -71,22 +71,29 @@ impl Envelope {
 }
 
 /// Every protocol message, tagged by `type` with its `payload`. Host→sidecar
-/// (`Chat`, `Cancel`) and sidecar→host (`Ready`, `ChatDelta`, `Error`) share
-/// one enum; the tag disambiguates direction. Later tasks add `question`,
-/// `spec_proposal`, `run_*`, `answer`, … here.
+/// (`Chat`, `Cancel`) and sidecar→host (`Ready`, `ChatDelta`, `ChatDone`,
+/// `Error`) share one enum; the tag disambiguates direction. Later tasks add
+/// `question`, `spec_proposal`, `run_*`, `answer`, … here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../sidecar/src/protocol/")]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum Message {
     /// Sidecar→host, no session: the sidecar started and is ready for requests.
     Ready(ReadyPayload),
-    /// Host→sidecar: send a chat turn to a session. The skeleton echoes it back
-    /// as `chat_delta`s so routing is testable before real Claude calls.
+    /// Host→sidecar: run a chat turn in a session (R2). Carries the prompt plus
+    /// the workspace `cwd`, the resolved `claude` path and the stored SDK
+    /// `resume` id, so the sidecar can run `query()` with the agent's prior
+    /// context (ADR-001).
     Chat(ChatPayload),
     /// Host→sidecar: cancel the in-flight turn for this session.
     Cancel,
     /// Sidecar→host: a streamed chunk of the assistant's reply for a session.
     ChatDelta(ChatDeltaPayload),
+    /// Sidecar→host: the turn finished. Carries the SDK `session_id` to persist
+    /// as the session's `resume` id (R2: context survives a restart). The full
+    /// assistant text is the concatenation of the turn's `chat_delta`s, so this
+    /// does not repeat it.
+    ChatDone(ChatDonePayload),
     /// Sidecar→host: an error. With a `session` it is scoped to that session;
     /// without one it is a connection-level failure (e.g. the supervisor could
     /// not start the sidecar — a missing `node`).
@@ -101,12 +108,24 @@ pub struct ReadyPayload {
     pub protocol: u8,
 }
 
-/// Payload of [`Message::Chat`]: the user's prompt for this session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+/// Payload of [`Message::Chat`]: everything the sidecar needs to run one turn.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../sidecar/src/protocol/")]
 pub struct ChatPayload {
     /// The user's message text.
     pub text: String,
+    /// The workspace folder: the agent's `cwd`, so it reads/writes this
+    /// project's files and loads its project settings (ADR-001).
+    #[serde(default)]
+    pub cwd: String,
+    /// Absolute path to the installed `claude` (tool resolver, task 011) passed
+    /// to the SDK as `pathToClaudeCodeExecutable`.
+    #[serde(default)]
+    pub claude_path: String,
+    /// The stored SDK session id to resume, if this session has one already
+    /// (so the agent continues with its prior context). `None` on the first turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
 }
 
 /// Payload of [`Message::ChatDelta`]: one streamed chunk of the reply.
@@ -115,6 +134,16 @@ pub struct ChatPayload {
 pub struct ChatDeltaPayload {
     /// The chunk of assistant text.
     pub text: String,
+}
+
+/// Payload of [`Message::ChatDone`]: the turn finished successfully.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct ChatDonePayload {
+    /// The SDK session id for this turn. The host stores it as the session's
+    /// `resume` id so the next turn (even after a restart) keeps the agent's
+    /// context (R2).
+    pub session_id: String,
 }
 
 /// Payload of [`Message::Error`].
@@ -136,6 +165,9 @@ mod tests {
             Some("plan".to_string()),
             Message::Chat(ChatPayload {
                 text: "hello".to_string(),
+                cwd: "/ws".to_string(),
+                claude_path: "/usr/bin/claude".to_string(),
+                resume: Some("sess-9".to_string()),
             }),
         );
         let line = env.to_line().unwrap();
@@ -146,6 +178,8 @@ mod tests {
         assert_eq!(value["session"], "plan");
         assert_eq!(value["type"], "chat");
         assert_eq!(value["payload"]["text"], "hello");
+        assert_eq!(value["payload"]["cwd"], "/ws");
+        assert_eq!(value["payload"]["resume"], "sess-9");
 
         let back = Envelope::from_line(&line).unwrap();
         assert_eq!(back, env);

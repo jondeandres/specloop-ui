@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
 
+import PlanChat from "./PlanChat";
 import TasksSection from "./TasksSection";
 import { onWorkspaceChanged, readWorkspace } from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 import type { Workspace } from "./ipc/types/Workspace";
+
+/** Plan sub-tabs (prototype S2 subnav). Chat is R2; Spec/Architecture come in R3/R5. */
+const PLAN_TABS = [
+  { id: "chat", label: "Chat" },
+  { id: "spec", label: "Spec" },
+  { id: "arch", label: "Architecture" },
+] as const;
+type PlanTabId = (typeof PLAN_TABS)[number]["id"];
 
 /** The sections inside a project (R1). `id` feeds the `section-tab-${id}` testid. */
 const SECTIONS = [
@@ -23,6 +32,7 @@ type SectionId = (typeof SECTIONS)[number]["id"];
  */
 export default function ProjectShell({ project }: { project: ProjectEntry }) {
   const [section, setSection] = useState<SectionId>("plan");
+  const [planTab, setPlanTab] = useState<PlanTabId>("chat");
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -100,6 +110,40 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
   );
 
   function renderSection() {
+    if (section === "plan") {
+      return (
+        <div className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
+          <div role="tablist" className="flex gap-0.5 border-b border-border px-4">
+            {PLAN_TABS.map((t) => {
+              const selected = t.id === planTab;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  data-testid={`plan-tab-${t.id}`}
+                  aria-selected={selected}
+                  onClick={() => setPlanTab(t.id)}
+                  className={[
+                    "border-b-2 px-2.5 py-2 text-sm font-medium",
+                    selected ? "border-accent text-text" : "border-transparent text-text-2 hover:text-text",
+                  ].join(" ")}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          {planTab === "chat" ? (
+            <PlanChat project={project.path} />
+          ) : (
+            <div className="grid place-items-center p-10 text-text-3">
+              {PLAN_TABS.find((t) => t.id === planTab)!.label} — coming soon.
+            </div>
+          )}
+        </div>
+      );
+    }
     if (section !== "tasks") {
       const label = SECTIONS.find((s) => s.id === section)!.label;
       return (
