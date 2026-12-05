@@ -4,9 +4,14 @@ import type { ChatDeltaPayload } from "./ChatDeltaPayload";
 import type { ChatDonePayload } from "./ChatDonePayload";
 import type { ChatPayload } from "./ChatPayload";
 import type { ErrorPayload } from "./ErrorPayload";
+import type { IterationEndedPayload } from "./IterationEndedPayload";
+import type { IterationStartedPayload } from "./IterationStartedPayload";
 import type { ProposalDecisionPayload } from "./ProposalDecisionPayload";
 import type { QuestionPayload } from "./QuestionPayload";
 import type { ReadyPayload } from "./ReadyPayload";
+import type { RunEndedPayload } from "./RunEndedPayload";
+import type { RunStartPayload } from "./RunStartPayload";
+import type { RunWaitingPayload } from "./RunWaitingPayload";
 import type { SpecProposalPayload } from "./SpecProposalPayload";
 
 /**
@@ -28,4 +33,4 @@ id: string,
  * The agent session this message belongs to; absent for connection-level
  * messages (`ready`, a fatal `error` with no session).
  */
-session: string | null, } & ({ "type": "ready", "payload": ReadyPayload } | { "type": "chat", "payload": ChatPayload } | { "type": "cancel" } | { "type": "chat_delta", "payload": ChatDeltaPayload } | { "type": "chat_done", "payload": ChatDonePayload } | { "type": "question", "payload": QuestionPayload } | { "type": "answer", "payload": AnswerPayload } | { "type": "spec_proposal", "payload": SpecProposalPayload } | { "type": "proposal_decision", "payload": ProposalDecisionPayload } | { "type": "error", "payload": ErrorPayload });
+session: string | null, } & ({ "type": "ready", "payload": ReadyPayload } | { "type": "chat", "payload": ChatPayload } | { "type": "cancel" } | { "type": "chat_delta", "payload": ChatDeltaPayload } | { "type": "chat_done", "payload": ChatDonePayload } | { "type": "question", "payload": QuestionPayload } | { "type": "answer", "payload": AnswerPayload } | { "type": "spec_proposal", "payload": SpecProposalPayload } | { "type": "proposal_decision", "payload": ProposalDecisionPayload } | { "type": "run_start", "payload": RunStartPayload } | { "type": "run_stop" } | { "type": "run_started" } | { "type": "iteration_started", "payload": IterationStartedPayload } | { "type": "iteration_ended", "payload": IterationEndedPayload } | { "type": "run_waiting", "payload": RunWaitingPayload } | { "type": "run_ended", "payload": RunEndedPayload } | { "type": "error", "payload": ErrorPayload });

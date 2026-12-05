@@ -21,6 +21,8 @@ import type { Message } from "./protocol/codec.js";
 import { runPlanTurn, type QueryFn } from "./sessions/plan.js";
 import { createPlanPolicy, type PlanPolicy } from "./policy/plan.js";
 import type { ReadFileFn } from "./policy/specProposal.js";
+import { runLoop } from "./loop/runner.js";
+import { productionDeps } from "./loop/deps.js";
 
 /** Where the sidecar's handler sends envelope lines (stdout in production). */
 export type LineSink = (line: string) => void;
@@ -54,6 +56,9 @@ export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: Ma
   // and the plan policy (so an `answer`/`proposal_decision` resolves a held call
   // and a `cancel` tears any pending hold down too).
   const inFlight = new Map<string, { controller: AbortController; policy: PlanPolicy }>();
+  // Each session's in-flight build loop (task 026): its stop controller, so a
+  // `run_stop` ends the run after the current iteration. One run per session.
+  const runs = new Map<string, AbortController>();
 
   function emitFor(id: string, session: string | null, message: Message): void {
     sink(encode(envelope(id, session, message)));
@@ -101,6 +106,20 @@ export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: Ma
       turn?.policy.questions.abort();
       turn?.policy.proposals.abort();
       turn?.controller.abort();
+    } else if (env.type === "run_start") {
+      // Start the build loop for this project (R7). Events (run_started,
+      // iteration_*, run_waiting, run_ended) go out on this envelope's id/session.
+      if (!session || runs.has(session)) return env;
+      const stop = new AbortController();
+      runs.set(session, stop);
+      const emit = (message: Message) => emitFor(env.id, session, message);
+      const deps = productionDeps(env.payload.cwd, queryFn, emit);
+      void runLoop(env.payload, deps, stop.signal).finally(() => {
+        if (runs.get(session) === stop) runs.delete(session);
+      });
+    } else if (env.type === "run_stop") {
+      // Stop the run after its current iteration (also honoured via files/STOP).
+      if (session) runs.get(session)?.abort();
     }
     return env;
   }

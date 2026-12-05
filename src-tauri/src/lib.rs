@@ -380,11 +380,21 @@ fn apply_sidecar_message(
             }))
         }
         // Host→sidecar messages never arrive here; `ready` needs no action.
+        // The loop runner's events (`run_*`, `iteration_*`) are produced by the
+        // sidecar (task 026) and wired to the frontend by run control (task 027);
+        // this chat-side handler ignores them.
         Message::Ready(_)
         | Message::Chat(_)
         | Message::Cancel
         | Message::Answer(_)
-        | Message::ProposalDecision(_) => None,
+        | Message::ProposalDecision(_)
+        | Message::RunStart(_)
+        | Message::RunStop
+        | Message::RunStarted
+        | Message::IterationStarted(_)
+        | Message::IterationEnded(_)
+        | Message::RunWaiting(_)
+        | Message::RunEnded(_) => None,
     }
 }
 

@@ -34,7 +34,9 @@ export interface QueryOptions {
   settingSources: Array<"user" | "project" | "local">;
   pathToClaudeCodeExecutable: string;
   includePartialMessages: true;
-  permissionMode: "default";
+  // The plan session uses "default"; the loop runner (task 026) reuses these
+  // options with "auto" (ADR-002), so the type covers both.
+  permissionMode: "default" | "auto";
   /** Holds `AskUserQuestion` for the user (R9); allows every other tool. */
   canUseTool?: CanUseToolFn;
   resume?: string;

@@ -72,6 +72,13 @@ const MESSAGE_TYPES = [
   "answer",
   "spec_proposal",
   "proposal_decision",
+  "run_start",
+  "run_stop",
+  "run_started",
+  "iteration_started",
+  "iteration_ended",
+  "run_waiting",
+  "run_ended",
   "error",
 ] as const;
 

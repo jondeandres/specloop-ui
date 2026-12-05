@@ -113,6 +113,28 @@ pub enum Message {
     /// Accept lets the edit through (`allow`) so the spec-edit skill logs `C00N`
     /// and commits; Reject denies it with a message the agent receives.
     ProposalDecision(ProposalDecisionPayload),
+    /// Host→sidecar: start the build loop for a project (R7, ADR-002/010). The
+    /// sidecar runs `/specloop:run-next` in a fresh session per iteration until a
+    /// non-`CONTINUE` signal, an error, `files/STOP`, or a limit stops it.
+    RunStart(RunStartPayload),
+    /// Host→sidecar: stop the running loop after the current iteration (R7). The
+    /// sidecar also honours `files/STOP` written directly in the workspace.
+    RunStop,
+    /// Sidecar→host: the loop started (held the `files/loop.pid` lock) (R7).
+    RunStarted,
+    /// Sidecar→host: an iteration began. `iteration` is 1-based.
+    IterationStarted(IterationStartedPayload),
+    /// Sidecar→host: an iteration finished. Carries the loop `signal` and its
+    /// one-line `reason` from `files/.loop-signal`, plus the recorded SDK log path.
+    IterationEnded(IterationEndedPayload),
+    /// Sidecar→host: the loop is waiting before (re)running an iteration — a
+    /// transient-error retry or a usage-limit reset (ADR-010). `until` is the wall
+    /// clock the wait ends at (epoch milliseconds).
+    RunWaiting(RunWaitingPayload),
+    /// Sidecar→host: the loop ended (lock released, `files/loop.exit` written).
+    /// `reason` is the human-readable cause (the stopping signal, a limit, an
+    /// error, STOP, or "done").
+    RunEnded(RunEndedPayload),
     /// Sidecar→host: an error. With a `session` it is scoped to that session;
     /// without one it is a connection-level failure (e.g. the supervisor could
     /// not start the sidecar — a missing `node`).
@@ -234,6 +256,74 @@ pub struct ProposalDecisionPayload {
     /// The rejection reason the agent receives; empty on accept.
     #[serde(default)]
     pub message: String,
+}
+
+/// Payload of [`Message::RunStart`]: everything the loop runner needs (R7,
+/// ADR-002/010). The limits mirror `bin/specloop-loop`'s env config; omitted
+/// numeric limits fall back to the runner's defaults (50 iterations, 8 hours).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct RunStartPayload {
+    /// The workspace folder: each iteration runs `/specloop:run-next` here.
+    pub cwd: String,
+    /// Absolute path to the installed `claude` (passed to the SDK).
+    pub claude_path: String,
+    /// Max iterations before the run stops (default 50 when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_iterations: Option<u32>,
+    /// Wall-clock limit in hours for the whole run (default 8 when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hours: Option<f64>,
+    /// Optional per-iteration spend cap in USD (the SDK's budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_budget_usd: Option<f64>,
+    /// Permission mode for each iteration's session (default `auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// Optional model override (e.g. `opus`, `sonnet`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Payload of [`Message::IterationStarted`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct IterationStartedPayload {
+    /// 1-based iteration number within this run.
+    pub iteration: u32,
+}
+
+/// Payload of [`Message::IterationEnded`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct IterationEndedPayload {
+    /// 1-based iteration number within this run.
+    pub iteration: u32,
+    /// The loop signal from `files/.loop-signal` line 1 (`CONTINUE`, `DONE`, …).
+    pub signal: String,
+    /// The signal's one-line reason (line 2); empty if none was written.
+    pub reason: String,
+    /// Path to the iteration's recorded SDK messages (`files/logs/…-iterN.jsonl`).
+    pub log_path: String,
+}
+
+/// Payload of [`Message::RunWaiting`]: the loop is pausing before (re)running an
+/// iteration (ADR-010).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct RunWaitingPayload {
+    /// Why the loop is waiting: `retry` (transient error) or `usage_limit`.
+    pub reason: String,
+    /// Wall clock the wait ends at, in epoch milliseconds.
+    pub until: f64,
+}
+
+/// Payload of [`Message::RunEnded`]: the run finished for any reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct RunEndedPayload {
+    /// Human-readable cause (the stopping signal, a limit, an error, STOP, done).
+    pub reason: String,
 }
 
 /// Payload of [`Message::Error`].
@@ -358,6 +448,78 @@ mod tests {
         assert_eq!(value["type"], "proposal_decision");
         assert_eq!(value["payload"]["accept"], false);
         assert_eq!(value["payload"]["message"], "The user rejected this spec edit.");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_run_start_envelope() {
+        let env = Envelope::new(
+            "run-1",
+            Some("/ws".to_string()),
+            Message::RunStart(RunStartPayload {
+                cwd: "/ws".to_string(),
+                claude_path: "/usr/bin/claude".to_string(),
+                max_iterations: Some(3),
+                max_hours: None,
+                max_budget_usd: None,
+                permission_mode: Some("auto".to_string()),
+                model: None,
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "run_start");
+        assert_eq!(value["payload"]["cwd"], "/ws");
+        assert_eq!(value["payload"]["max_iterations"], 3);
+        assert_eq!(value["payload"]["permission_mode"], "auto");
+        assert!(value["payload"].get("max_hours").is_none(), "omitted limits stay absent");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn run_stop_and_run_started_have_no_payload() {
+        for message in [Message::RunStop, Message::RunStarted] {
+            let env = Envelope::new("r", Some("/ws".to_string()), message);
+            let line = env.to_line().unwrap();
+            assert_eq!(Envelope::from_line(&line).unwrap(), env);
+        }
+    }
+
+    #[test]
+    fn round_trips_an_iteration_ended_envelope() {
+        let env = Envelope::new(
+            "run-1",
+            Some("/ws".to_string()),
+            Message::IterationEnded(IterationEndedPayload {
+                iteration: 2,
+                signal: "CONTINUE".to_string(),
+                reason: "task 010 done".to_string(),
+                log_path: "files/logs/20261205-120000-iter2.jsonl".to_string(),
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "iteration_ended");
+        assert_eq!(value["payload"]["iteration"], 2);
+        assert_eq!(value["payload"]["signal"], "CONTINUE");
+        assert_eq!(value["payload"]["log_path"], "files/logs/20261205-120000-iter2.jsonl");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_run_waiting_envelope() {
+        let env = Envelope::new(
+            "run-1",
+            Some("/ws".to_string()),
+            Message::RunWaiting(RunWaitingPayload {
+                reason: "usage_limit".to_string(),
+                until: 1_765_000_000_000.0,
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "run_waiting");
+        assert_eq!(value["payload"]["reason"], "usage_limit");
         assert_eq!(Envelope::from_line(&line).unwrap(), env);
     }
 
