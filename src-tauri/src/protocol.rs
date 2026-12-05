@@ -127,6 +127,11 @@ pub enum Message {
     /// Sidecar→host: an iteration finished. Carries the loop `signal` and its
     /// one-line `reason` from `files/.loop-signal`, plus the recorded SDK log path.
     IterationEnded(IterationEndedPayload),
+    /// Sidecar→host: a condensed activity-feed entry for the running iteration
+    /// (R8, ADR-004). The condenser maps each main SDK action (an edit, a test
+    /// run, the validator verdict, a commit, a task status change, a one-line
+    /// assistant summary) to one of these; raw output and thinking never appear.
+    Feed(FeedPayload),
     /// Sidecar→host: the loop is waiting before (re)running an iteration — a
     /// transient-error retry or a usage-limit reset (ADR-010). `until` is the wall
     /// clock the wait ends at (epoch milliseconds).
@@ -305,6 +310,24 @@ pub struct IterationEndedPayload {
     pub reason: String,
     /// Path to the iteration's recorded SDK messages (`files/logs/…-iterN.jsonl`).
     pub log_path: String,
+}
+
+/// Payload of [`Message::Feed`]: one condensed activity-feed entry (R8, ADR-004).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct FeedPayload {
+    /// The 1-based iteration this entry belongs to.
+    pub iteration: u32,
+    /// The task id it groups under (e.g. "010"); empty before a task is known.
+    pub task: String,
+    /// The entry category, picking its icon (`edit`/`run`/`validator`/`commit`/
+    /// `status`/`say`/`tool`).
+    pub kind: String,
+    /// The short one-line text.
+    pub text: String,
+    /// Optional expanded detail (capped at 4 KB by the condenser).
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// Payload of [`Message::RunWaiting`]: the loop is pausing before (re)running an
@@ -520,6 +543,28 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(value["type"], "run_waiting");
         assert_eq!(value["payload"]["reason"], "usage_limit");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_feed_envelope() {
+        let env = Envelope::new(
+            "run-1",
+            Some("/ws".to_string()),
+            Message::Feed(FeedPayload {
+                iteration: 2,
+                task: "010".to_string(),
+                kind: "validator".to_string(),
+                text: "Validator: PASS".to_string(),
+                detail: Some("VERDICT: PASS".to_string()),
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "feed");
+        assert_eq!(value["payload"]["task"], "010");
+        assert_eq!(value["payload"]["kind"], "validator");
+        assert_eq!(value["payload"]["detail"], "VERDICT: PASS");
         assert_eq!(Envelope::from_line(&line).unwrap(), env);
     }
 

@@ -77,6 +77,7 @@ const MESSAGE_TYPES = [
   "run_started",
   "iteration_started",
   "iteration_ended",
+  "feed",
   "run_waiting",
   "run_ended",
   "error",

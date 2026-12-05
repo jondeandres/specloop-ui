@@ -16,6 +16,8 @@ interface ScriptStep {
   throws?: string;
   /** The loop signal this iteration writes (CONTINUE/DONE/…); undefined = none. */
   signal?: LoopSignal;
+  /** Raw SDK messages the session yields before its result (for feed condensing). */
+  messages?: SdkMessage[];
 }
 
 /**
@@ -70,6 +72,7 @@ function harness(
     next++;
     state.starts++;
     opts.onStart?.(state.starts);
+    if (step.messages) for (const m of step.messages) yield m;
     if (step.throws) {
       // Emit a result with the output first (so the log has it), then throw.
       if (step.output) yield resultMessage(step.output);
@@ -160,6 +163,38 @@ describe("loop runner — signals", () => {
     expect(find(emitted, "run_ended")[0].payload.reason).toBe("all tasks done");
     expect(h.state.exitCode).toBe(EXIT.OK);
     expect(h.state.lockPid).toBeNull();
+  });
+
+  test("emits condensed feed messages from the iteration's SDK stream (R8)", async () => {
+    // One iteration whose stream names a task, edits a file, then finishes. The
+    // runner's condenser (one per run) turns the main actions into `feed`
+    // messages, grouped under the announced task; raw output is not surfaced.
+    const asText = (text: string): SdkMessage =>
+      ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } }) as SdkMessage;
+    const asEdit = (path: string): SdkMessage =>
+      ({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "tool_use", id: "e", name: "Edit", input: { file_path: path } }] },
+      }) as SdkMessage;
+
+    const h = harness([
+      {
+        messages: [asText("Picking the next task: 010."), asEdit("src/foo.ts")],
+        signal: { signal: "DONE", reason: "done" },
+      },
+    ]);
+    const clock = fakeClock();
+    const { deps, emitted } = makeDeps(h, clock);
+
+    await runLoop(payload(), deps);
+
+    const feeds = find(emitted, "feed");
+    expect(feeds.map((f) => f.payload.text)).toEqual([
+      "Picking the next task: 010.",
+      "Edited `src/foo.ts`",
+    ]);
+    // Both entries group under the announced task and carry the iteration.
+    expect(feeds.every((f) => f.payload.task === "010" && f.payload.iteration === 1)).toBe(true);
   });
 
   test.each([

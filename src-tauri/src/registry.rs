@@ -22,7 +22,7 @@ use crate::workspace::{read_workspace, LoopSignal};
 /// v2 adds the `settings` key/value table (tool-path overrides, ADR-007).
 /// v3 adds the plan-chat tables (`chat_messages`, `chat_sessions`), R2.
 /// v4 adds the `comments` table (spec comments), R3.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// One project in the registry, with the one-line status the list screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -171,6 +171,27 @@ impl Store {
                     offset       INTEGER NOT NULL,
                     body         TEXT NOT NULL,
                     at           TEXT NOT NULL
+                )",
+                [],
+            )?;
+        }
+        if version < 5 {
+            // Activity feed (R8, ADR-004): one row per condensed feed entry,
+            // keyed by project path, in insertion order. `run_seq` separates
+            // runs so the feed can show runs distinctly; `iteration` and `task`
+            // group entries. Added without touching earlier tables, so an
+            // upgrade keeps its rows (the feed survives an app restart).
+            self.conn.execute(
+                "CREATE TABLE feed_entries (
+                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project   TEXT NOT NULL,
+                    run_seq   INTEGER NOT NULL,
+                    iteration INTEGER NOT NULL,
+                    task      TEXT NOT NULL,
+                    kind      TEXT NOT NULL,
+                    text      TEXT NOT NULL,
+                    detail    TEXT,
+                    at        TEXT NOT NULL
                 )",
                 [],
             )?;

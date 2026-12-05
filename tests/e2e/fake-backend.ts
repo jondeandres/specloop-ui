@@ -14,6 +14,7 @@ import { emit } from "@tauri-apps/api/event";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 import type { ChatMessage } from "../../src/ipc/types/ChatMessage";
 import type { Comment } from "../../src/ipc/types/Comment";
+import type { FeedEntry } from "../../src/ipc/types/FeedEntry";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
 import type { Theme } from "../../src/ipc/types/Theme";
@@ -214,6 +215,9 @@ type RunStep =
   | { kind: "iteration"; iteration: number }
   | { kind: "iteration-end"; iteration: number; signal: string; reason: string }
   | { kind: "waiting"; reason: "retry" | "usage_limit"; until: number }
+  // R8: a condensed feed entry (persisted + emitted as `run-feed`), mirroring a
+  // `feed` message from the sidecar's condenser.
+  | { kind: "feed"; entry: Omit<FeedEntry, "id" | "run_seq" | "at"> }
   | { kind: "wait-for-stop"; stoppedReason: string }
   | { kind: "ended"; reason: string };
 let nextRunSteps: RunStep[] = [];
@@ -238,6 +242,38 @@ function loadComments(): CommentStore {
 function saveComments(store: CommentStore): void {
   memComments = store;
   if (hasLocalStorage()) globalThis.localStorage.setItem(COMMENTS_KEY, JSON.stringify(store));
+}
+
+// R8 (activity feed). Per-project feed entries, standing in for the real SQLite
+// `feed_entries` table (persisted in localStorage so a reload re-reads them —
+// the UI-layer analogue of surviving an app restart). `feedSeq` assigns row ids.
+const FEED_KEY = "specloop-fake-feed";
+type FeedStore = { entries: Record<string, FeedEntry[]>; seq: number };
+let memFeed: FeedStore = { entries: {}, seq: 0 };
+
+function loadFeed(): FeedStore {
+  if (!hasLocalStorage()) return memFeed;
+  const raw = globalThis.localStorage.getItem(FEED_KEY);
+  return raw ? (JSON.parse(raw) as FeedStore) : { entries: {}, seq: 0 };
+}
+
+function saveFeed(store: FeedStore): void {
+  memFeed = store;
+  if (hasLocalStorage()) globalThis.localStorage.setItem(FEED_KEY, JSON.stringify(store));
+}
+
+/** Append a feed entry for a project (assigns id + at), persist it, and return it. */
+function appendFeed(project: string, runSeq: number, partial: Omit<FeedEntry, "id" | "run_seq" | "at">): FeedEntry {
+  const store = loadFeed();
+  const entry: FeedEntry = {
+    ...partial,
+    id: ++store.seq,
+    run_seq: runSeq,
+    at: `2026-12-05T14:0${Math.min(store.seq, 9)}`,
+  };
+  store.entries[project] = [...(store.entries[project] ?? []), entry];
+  saveFeed(store);
+  return entry;
 }
 
 // R11: per-path workspace overrides. When set, `read_workspace` returns the
@@ -418,6 +454,13 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
     case "read_plan_chat": {
       const project = String(args?.project ?? "");
       return loadChat().messages[project] ?? [];
+    }
+
+    // Activity feed (task 029, R8). `list_feed` returns the stored entries; a
+    // run streams new ones as `run-feed` events (see `streamRun`).
+    case "list_feed": {
+      const project = String(args?.project ?? "");
+      return loadFeed().entries[project] ?? [];
     }
     case "send_plan_chat": {
       const project = String(args?.project ?? "");
@@ -645,11 +688,22 @@ async function emitEvent(name: string, payload: unknown): Promise<void> {
  * runner honouring `files/STOP` after the current iteration.
  */
 async function streamRun(project: string): Promise<void> {
+  // A fresh run gets the next sequence number (one past the project's max), so
+  // its feed entries are distinguishable from an earlier run's (R8, ADR-004).
+  let runSeq = 1;
   for (const step of nextRunSteps) {
     switch (step.kind) {
-      case "started":
+      case "started": {
+        const existing = loadFeed().entries[project] ?? [];
+        runSeq = existing.reduce((m, e) => Math.max(m, e.run_seq), 0) + 1;
         await emitEvent("run-started", { project });
         break;
+      }
+      case "feed": {
+        const entry = appendFeed(project, runSeq, step.entry);
+        await emitEvent("run-feed", { project, ...entry });
+        break;
+      }
       case "iteration":
         await emitEvent("run-iteration", { project, iteration: step.iteration, ended: false });
         break;
@@ -745,6 +799,14 @@ export function seedChat(project: string, messages: ChatMessage[], sessionId?: s
   saveChat(store);
 }
 
+/** Seed a project's stored activity feed (R8: feed-survives-restart tests). */
+export function seedFeed(project: string, entries: FeedEntry[]): void {
+  const store = loadFeed();
+  store.entries[project] = entries;
+  store.seq = Math.max(store.seq, ...entries.map((e) => e.id), 0);
+  saveFeed(store);
+}
+
 /**
  * ADR-007: seed what the (fake) login shell reports for the tool paths, driving
  * the resolved / missing-tool / too-old cases. `null` for a path means the shell
@@ -775,6 +837,7 @@ export function resetFakeBackend(): void {
   saveTheme("system");
   saveChat({ messages: {}, sessions: {} });
   saveComments({ comments: {}, seq: 0 });
+  saveFeed({ entries: {}, seq: 0 });
 }
 
 /**

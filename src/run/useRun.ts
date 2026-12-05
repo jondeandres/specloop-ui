@@ -8,7 +8,15 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { LoopSignal } from "../ipc/types/LoopSignal";
-import { externalLoopHolder, onRun, startRun, stopRun, type RunWaiting } from "../ipc/client";
+import {
+  externalLoopHolder,
+  listFeed,
+  onRun,
+  startRun,
+  stopRun,
+  type FeedEntry,
+  type RunWaiting,
+} from "../ipc/client";
 import type { RunEnded } from "./control";
 
 export type RunPhase = "idle" | "running" | "waiting";
@@ -24,6 +32,18 @@ export interface RunState {
   ended: RunEnded | null;
   /** A live external loop (CLI) holding the lock, blocking Start. */
   externalLockHolder: number | null;
+  /** The condensed activity feed (R8), oldest first — persisted + live entries. */
+  feed: FeedEntry[];
+  /** The task id of the most recent feed entry that named a task, or null. */
+  currentTask: string | null;
+}
+
+/** The task id of the last feed entry that named one, or null. */
+function lastTask(feed: FeedEntry[]): string | null {
+  for (let i = feed.length - 1; i >= 0; i--) {
+    if (feed[i].task) return feed[i].task;
+  }
+  return null;
 }
 
 /** Parse a `run-ended` reason + the last iteration signal into a `RunEnded`. */
@@ -52,6 +72,8 @@ export function useRun(project: string): {
     waiting: null,
     ended: null,
     externalLockHolder: null,
+    feed: [],
+    currentTask: null,
   });
   // The last non-CONTINUE signal an iteration produced this run, used to colour
   // the end banner (the `run-ended` event carries only the reason).
@@ -67,11 +89,27 @@ export function useRun(project: string): {
     lastSignal.current = null;
     refreshLock();
 
+    // Load the persisted feed so it is there before any run (R8: survives a
+    // restart). `currentTask` seeds from the last entry that named a task.
+    let cancelled = false;
+    listFeed(project)
+      .then((feed) => {
+        if (cancelled) return;
+        setState((s) => ({ ...s, feed, currentTask: lastTask(feed) }));
+      })
+      .catch(() => {});
+
     const unlisten = onRun(project, {
       onStarted: () => {
         lastSignal.current = null;
         setState((s) => ({ ...s, phase: "running", iteration: null, waiting: null, ended: null }));
       },
+      onFeed: (entry) =>
+        setState((s) => ({
+          ...s,
+          feed: [...s.feed, entry],
+          currentTask: entry.task ? entry.task : s.currentTask,
+        })),
       onIteration: (it) => {
         if (it.ended) {
           if (it.signal && it.signal !== "CONTINUE") lastSignal.current = it.signal as LoopSignal;
@@ -96,6 +134,7 @@ export function useRun(project: string): {
     });
 
     return () => {
+      cancelled = true;
       unlisten.then((off) => off()).catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

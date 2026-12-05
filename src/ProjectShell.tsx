@@ -370,7 +370,7 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
       );
     }
     if (section === "impl") {
-      return <ImplementationSection state={run.state} />;
+      return <ImplementationSection state={run.state} tasks={workspace?.tasks ?? []} />;
     }
     if (error) {
       return (

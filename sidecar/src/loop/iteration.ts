@@ -10,6 +10,14 @@
 
 import type { QueryFn, QueryOptions, SdkMessage } from "../sessions/plan.js";
 import type { LoopWorkspace } from "./workspace.js";
+import type { createCondenser } from "../condenser/condenser.js";
+
+/** The run's condenser (tracks the current task across iterations) + a feed sink. */
+export interface FeedSink {
+  condenser: ReturnType<typeof createCondenser>;
+  /** Emit one condensed feed entry to the host (R8, ADR-004). */
+  emit: (entry: { iteration: number; task: string; kind: string; text: string; detail?: string }) => void;
+}
 
 /** What one iteration produced, for the runner to act on. */
 export interface IterationResult {
@@ -46,6 +54,7 @@ export async function runIteration(
   workspace: LoopWorkspace,
   stamp: string,
   iteration: number,
+  feed?: FeedSink,
 ): Promise<IterationResult> {
   const logPath = workspace.logPath(stamp, iteration);
   const options: QueryOptions & { maxBudgetUsd?: number; model?: string } = {
@@ -67,6 +76,11 @@ export async function runIteration(
       // Record the raw message first, so a crash mid-iteration still leaves the
       // stream up to that point on disk (ADR-011: the log path is reported on error).
       workspace.appendLog(logPath, JSON.stringify(message));
+      // Condense the message into feed entries (R8, ADR-004) and emit each. The
+      // condenser is pure; emitting is the only side effect.
+      if (feed) {
+        for (const entry of feed.condenser.push(message, iteration)) feed.emit(entry);
+      }
       const text = assistantText(message);
       if (text) chunks.push(text);
     }

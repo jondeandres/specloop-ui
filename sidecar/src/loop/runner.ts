@@ -12,7 +12,8 @@
 import type { Message } from "../protocol/codec.js";
 import type { RunStartPayload } from "../protocol/RunStartPayload.js";
 import type { QueryFn } from "../sessions/plan.js";
-import { runIteration, type IterationResult } from "./iteration.js";
+import { createCondenser } from "../condenser/condenser.js";
+import { runIteration, type FeedSink, type IterationResult } from "./iteration.js";
 import { isTransientError, isUsageLimit, usageLimitResetUntil } from "./patterns.js";
 import type { LoopWorkspace } from "./workspace.js";
 
@@ -108,12 +109,31 @@ export async function runLoop(
   const permissionMode = payload.permission_mode ?? "auto";
   const deadline = now() + maxHours * 3_600_000;
 
+  // One condenser for the whole run so it tracks the current task across
+  // iterations (R8, ADR-004); each entry it produces is emitted as a `feed`
+  // message, which the host persists and forwards to the Implementation view.
+  const feed: FeedSink = {
+    condenser: createCondenser(),
+    emit: (entry) =>
+      emit({
+        type: "feed",
+        payload: {
+          iteration: entry.iteration,
+          task: entry.task,
+          kind: entry.kind,
+          text: entry.text,
+          // ts-rs maps the Rust `Option<String>` to `string | null`.
+          detail: entry.detail ?? null,
+        },
+      }),
+  };
+
   const result = await runIterations(payload, deps, stop, {
     maxIterations,
     maxHours,
     permissionMode,
     deadline,
-  });
+  }, feed);
 
   caffeinate?.stop();
   workspace.releaseLock(result.code);
@@ -134,6 +154,7 @@ async function runIterations(
   deps: LoopDeps,
   stop: AbortSignal,
   limits: Limits,
+  feed: FeedSink,
 ): Promise<RunResult> {
   const { workspace, emit, now } = deps;
 
@@ -147,7 +168,7 @@ async function runIterations(
       return { code: EXIT.LIMIT, reason: `time limit (${limits.maxHours}h) reached` };
     }
 
-    const iterResult = await runIterationWithRetries(payload, deps, stop, limits, iteration);
+    const iterResult = await runIterationWithRetries(payload, deps, stop, limits, iteration, feed);
     if (iterResult.stopped) {
       workspace.clearStop();
       return { code: EXIT.OK, reason: "stopped" };
@@ -204,6 +225,7 @@ async function runIterationWithRetries(
   stop: AbortSignal,
   limits: Limits,
   iteration: number,
+  feed: FeedSink,
 ): Promise<IterationOutcome> {
   const { workspace, emit, now } = deps;
 
@@ -226,6 +248,7 @@ async function runIterationWithRetries(
       workspace,
       stamp,
       iteration,
+      feed,
     );
 
     if (result.ok) {

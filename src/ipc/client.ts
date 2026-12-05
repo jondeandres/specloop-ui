@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import type { ChatMessage } from "./types/ChatMessage";
 import type { Comment } from "./types/Comment";
+import type { FeedEntry } from "./types/FeedEntry";
 import type { ProjectEntry } from "./types/ProjectEntry";
 import type { Theme } from "./types/Theme";
 import type { ToolSettings } from "./types/ToolSettings";
@@ -31,6 +32,8 @@ export const RUN_STARTED = "run-started";
 export const RUN_ITERATION = "run-iteration";
 export const RUN_WAITING = "run-waiting";
 export const RUN_ENDED = "run-ended";
+/** Activity-feed event (R8, ADR-004): one condensed entry for the running run. */
+export const RUN_FEED = "run-feed";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -230,6 +233,16 @@ export interface RunWaiting {
   until: number;
 }
 
+export type { FeedEntry } from "./types/FeedEntry";
+
+/** Payload of a `run-feed` event (R8): the project plus the persisted entry. */
+export type RunFeedEvent = { project: string } & FeedEntry;
+
+/** The persisted activity feed for a project (R8, ADR-004), oldest first. */
+export function listFeed(project: string): Promise<FeedEntry[]> {
+  return invoke<FeedEntry[]>("list_feed", { project });
+}
+
 /**
  * Subscribe to a project's run-control stream (R7). `onStarted` fires when the
  * loop takes the lock, `onIteration` per iteration begin/end, `onWaiting` on a
@@ -244,6 +257,8 @@ export function onRun(
     onIteration: (it: RunIteration) => void;
     onWaiting: (w: RunWaiting) => void;
     onEnded: (reason: string) => void;
+    /** A condensed activity-feed entry for the run (R8, ADR-004). */
+    onFeed?: (entry: FeedEntry) => void;
   },
 ): Promise<() => void> {
   const subs = Promise.all([
@@ -258,6 +273,9 @@ export function onRun(
     }),
     listen<RunEvent>(RUN_ENDED, (e) => {
       if (e.payload.project === project) handlers.onEnded(e.payload.reason ?? "stopped");
+    }),
+    listen<RunFeedEvent>(RUN_FEED, (e) => {
+      if (e.payload.project === project) handlers.onFeed?.(e.payload);
     }),
   ]);
   return subs.then((offs) => () => offs.forEach((off) => off()));

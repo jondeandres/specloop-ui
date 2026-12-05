@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod comments;
+pub mod feed;
 pub mod init;
 pub mod protocol;
 pub mod supervisor;
@@ -59,6 +60,10 @@ const RUN_STARTED: &str = "run-started";
 const RUN_ITERATION: &str = "run-iteration";
 const RUN_WAITING: &str = "run-waiting";
 const RUN_ENDED: &str = "run-ended";
+/// Activity-feed event (R8, ADR-004): one condensed entry for the running
+/// iteration. Carries the project path so the open Implementation view filters
+/// to its own project; the entry is also persisted so the feed survives a restart.
+const RUN_FEED: &str = "run-feed";
 
 /// Env override for the sidecar entry script, so the smoke test (and a future
 /// bundled layout) can point at it explicitly. Defaults to the built
@@ -137,6 +142,15 @@ struct RunWaiting {
     until: f64,
 }
 
+/// Payload of a `run-feed` event (R8, ADR-004): one condensed feed entry for a
+/// project, as persisted (so a live append and a reload read the same shape).
+#[derive(Clone, Serialize)]
+struct RunFeed {
+    project: String,
+    #[serde(flatten)]
+    entry: feed::FeedEntry,
+}
+
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
 /// registry commands are short, serial operations. Wrapped in an `Arc` so the
 /// sidecar supervisor's reader-thread callback can persist chat turns (R2)
@@ -157,6 +171,10 @@ struct AppState {
     /// reply is persisted once on `chat_done`. Keyed by session id (= project
     /// path). Shared with the supervisor callback.
     pending: Arc<Mutex<HashMap<String, String>>>,
+    /// The current run's sequence number per project (R8, ADR-004), assigned on
+    /// `run_started` and used to stamp that run's feed entries so the UI can
+    /// separate runs. Keyed by project path; shared with the supervisor callback.
+    run_seq: Arc<Mutex<HashMap<String, i32>>>,
 }
 
 /// Start (or replace) the watcher for `path`, emitting `WORKSPACE_CHANGED` with
@@ -355,8 +373,9 @@ fn ensure_supervisor(app: &tauri::AppHandle, state: &AppState) -> Result<(), Str
     let app = app.clone();
     let store = Arc::clone(&state.store);
     let pending = Arc::clone(&state.pending);
+    let run_seq = Arc::clone(&state.run_seq);
     let supervisor = Supervisor::start(config, move |event| {
-        on_sidecar_event(&app, &store, &pending, event);
+        on_sidecar_event(&app, &store, &pending, &run_seq, event);
     });
     *guard = Some(supervisor);
     Ok(())
@@ -375,6 +394,7 @@ enum FrontendEvent {
     RunIteration(RunIteration),
     RunWaiting(RunWaiting),
     RunEnded(RunEvent),
+    RunFeed(RunFeed),
 }
 
 /// Apply one decoded sidecar message to the store and accumulator and return the
@@ -384,6 +404,7 @@ enum FrontendEvent {
 fn apply_sidecar_message(
     store: &Arc<Mutex<Store>>,
     pending: &Arc<Mutex<HashMap<String, String>>>,
+    run_seq: &Arc<Mutex<HashMap<String, i32>>>,
     env: Envelope,
 ) -> Option<FrontendEvent> {
     let project = env.session.clone()?;
@@ -432,7 +453,40 @@ fn apply_sidecar_message(
         // The loop runner's events (R7, task 026): forwarded to the Implementation
         // view (task 027). The run's `session` is the project path, so they are
         // already scoped like the chat events.
-        Message::RunStarted => Some(FrontendEvent::RunStarted(RunEvent { project, reason: None })),
+        Message::RunStarted => {
+            // Assign this run a sequence number so its feed entries are
+            // distinguishable from earlier runs (R8, ADR-004).
+            if let Ok(store) = store.lock() {
+                let seq = feed::next_run_seq(&store, &project).unwrap_or(1);
+                run_seq.lock().map(|mut m| m.insert(project.clone(), seq)).ok();
+            }
+            Some(FrontendEvent::RunStarted(RunEvent { project, reason: None }))
+        }
+        Message::Feed(p) => {
+            // Persist the condensed entry (R8 survives a restart) and forward it
+            // live. The run's sequence number was set on `run_started`; default
+            // to 1 if a feed arrives before it (should not happen in practice).
+            let seq = run_seq
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&project).copied())
+                .unwrap_or(1);
+            let store = store.lock().ok()?;
+            let at = now_iso8601();
+            let entry = feed::append(
+                &store,
+                &project,
+                seq,
+                p.iteration as i32,
+                &p.task,
+                &p.kind,
+                &p.text,
+                p.detail.as_deref(),
+                &at,
+            )
+            .ok()?;
+            Some(FrontendEvent::RunFeed(RunFeed { project, entry }))
+        }
         Message::IterationStarted(p) => Some(FrontendEvent::RunIteration(RunIteration {
             project,
             iteration: p.iteration,
@@ -475,6 +529,7 @@ fn on_sidecar_event(
     app: &tauri::AppHandle,
     store: &Arc<Mutex<Store>>,
     pending: &Arc<Mutex<HashMap<String, String>>>,
+    run_seq: &Arc<Mutex<HashMap<String, i32>>>,
     event: SupervisorEvent,
 ) {
     let env = match event {
@@ -482,7 +537,7 @@ fn on_sidecar_event(
         // A restart is internal; the UI learns of trouble from an error turn.
         SupervisorEvent::Exited { .. } => return,
     };
-    match apply_sidecar_message(store, pending, env) {
+    match apply_sidecar_message(store, pending, run_seq, env) {
         Some(FrontendEvent::Delta(p)) => {
             let _ = app.emit(PLAN_CHAT_DELTA, p);
         }
@@ -510,6 +565,9 @@ fn on_sidecar_event(
         Some(FrontendEvent::RunEnded(p)) => {
             let _ = app.emit(RUN_ENDED, p);
         }
+        Some(FrontendEvent::RunFeed(p)) => {
+            let _ = app.emit(RUN_FEED, p);
+        }
         None => {}
     }
 }
@@ -523,6 +581,17 @@ fn read_plan_chat(
 ) -> Result<Vec<chat::ChatMessage>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
     chat::history(&store, &project).map_err(|e| e.to_string())
+}
+
+/// The persisted activity feed for a project (R8, ADR-004), oldest first.
+/// Reloaded when the Implementation view opens so the feed survives a restart.
+#[tauri::command]
+fn list_feed(
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> Result<Vec<feed::FeedEntry>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    feed::list(&store, &project).map_err(|e| e.to_string())
 }
 
 /// Send a user message to the project's plan session (R2). Persists the user
@@ -855,6 +924,7 @@ pub fn run() {
                 shell_query,
                 supervisor: Mutex::new(None),
                 pending: Arc::new(Mutex::new(HashMap::new())),
+                run_seq: Arc::new(Mutex::new(HashMap::new())),
             });
             Ok(())
         })
@@ -869,6 +939,7 @@ pub fn run() {
             get_theme,
             set_theme,
             read_plan_chat,
+            list_feed,
             send_plan_chat,
             cancel_plan_chat,
             answer_plan_chat,
@@ -978,12 +1049,13 @@ mod tests {
         // Wire the supervisor's callback to the Tauri-free seam.
         let store_cb = Arc::clone(&store);
         let pending_cb = Arc::clone(&pending);
+        let run_seq_cb: Arc<Mutex<HashMap<String, i32>>> = Arc::new(Mutex::new(HashMap::new()));
         let done = Arc::new(Mutex::new(false));
         let done_cb = Arc::clone(&done);
         let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("plan-chat.jsonl")]);
         let sup = Supervisor::start(config, move |event| {
             if let SupervisorEvent::Message(env) = event {
-                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, env) {
+                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, &run_seq_cb, env) {
                     if matches!(ev, FrontendEvent::Done(_)) {
                         *done_cb.lock().unwrap() = true;
                     }
@@ -1031,11 +1103,13 @@ mod tests {
     fn a_session_error_yields_an_error_event_and_no_assistant_message() {
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
         let pending = Arc::new(Mutex::new(HashMap::new()));
+        let run_seq = Arc::new(Mutex::new(HashMap::new()));
         let project = "/ws/err".to_string();
         // A stray delta then an error for the same session.
         apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new(
                 "r1",
                 Some(project.clone()),
@@ -1045,6 +1119,7 @@ mod tests {
         let ev = apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new(
                 "r1",
                 Some(project.clone()),
@@ -1064,10 +1139,12 @@ mod tests {
     fn a_question_message_yields_a_question_event_carrying_the_id() {
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
         let pending = Arc::new(Mutex::new(HashMap::new()));
+        let run_seq = Arc::new(Mutex::new(HashMap::new()));
         let project = "/ws/q".to_string();
         let ev = apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new(
                 "turn-42",
                 Some(project.clone()),
@@ -1115,11 +1192,13 @@ mod runs {
     fn run_messages_map_to_run_frontend_events() {
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
         let pending = Arc::new(Mutex::new(HashMap::new()));
+        let run_seq = Arc::new(Mutex::new(HashMap::new()));
         let project = "/ws/run".to_string();
 
         let started = apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new("run-1", Some(project.clone()), Message::RunStarted),
         );
         assert!(matches!(started, Some(FrontendEvent::RunStarted(ref e)) if e.project == project));
@@ -1127,6 +1206,7 @@ mod runs {
         let begun = apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1145,6 +1225,7 @@ mod runs {
         let finished = apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1169,6 +1250,7 @@ mod runs {
         let ended = apply_sidecar_message(
             &store,
             &pending,
+            &run_seq,
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1188,6 +1270,58 @@ mod runs {
         assert!(chat::history(&s, &project).unwrap().is_empty());
     }
 
+    /// A `feed` message (R8, ADR-004) persists a condensed entry under the run's
+    /// sequence number (assigned on `run_started`) and yields a `RunFeed` event;
+    /// the entry is then readable via `feed::list`, so it survives a restart.
+    #[test]
+    fn a_feed_message_persists_and_yields_a_run_feed_event() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let run_seq = Arc::new(Mutex::new(HashMap::new()));
+        let project = "/ws/feed".to_string();
+
+        // run_started assigns this run its sequence number (1 for the first run).
+        apply_sidecar_message(
+            &store,
+            &pending,
+            &run_seq,
+            Envelope::new("run-1", Some(project.clone()), Message::RunStarted),
+        );
+
+        let ev = apply_sidecar_message(
+            &store,
+            &pending,
+            &run_seq,
+            Envelope::new(
+                "run-1",
+                Some(project.clone()),
+                Message::Feed(protocol::FeedPayload {
+                    iteration: 1,
+                    task: "010".into(),
+                    kind: "validator".into(),
+                    text: "Validator: PASS".into(),
+                    detail: Some("VERDICT: PASS".into()),
+                }),
+            ),
+        );
+        match ev {
+            Some(FrontendEvent::RunFeed(f)) => {
+                assert_eq!(f.project, project);
+                assert_eq!(f.entry.run_seq, 1);
+                assert_eq!(f.entry.task, "010");
+                assert_eq!(f.entry.text, "Validator: PASS");
+                assert_eq!(f.entry.detail.as_deref(), Some("VERDICT: PASS"));
+            }
+            _ => panic!("expected a RunFeed event"),
+        }
+
+        // The entry is persisted (R8: the feed survives a restart).
+        let s = store.lock().unwrap();
+        let entries = feed::list(&s, &project).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, "validator");
+    }
+
     /// AC (R7): starting a run drives the loop through the sidecar and the whole
     /// `run_started → iteration_* → run_ended` sequence reaches the host, mapped
     /// to run frontend events scoped to the project. Drives the real supervisor
@@ -1201,11 +1335,12 @@ mod runs {
         let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let store_cb = Arc::clone(&store);
         let pending_cb = Arc::clone(&pending);
+        let run_seq_cb: Arc<Mutex<HashMap<String, i32>>> = Arc::new(Mutex::new(HashMap::new()));
         let events_cb = Arc::clone(&events);
         let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("run-loop.jsonl")]);
         let sup = Supervisor::start(config, move |event| {
             if let SupervisorEvent::Message(env) = event {
-                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, env) {
+                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, &run_seq_cb, env) {
                     let tag = match ev {
                         FrontendEvent::RunStarted(_) => "started".to_string(),
                         FrontendEvent::RunIteration(i) => {
