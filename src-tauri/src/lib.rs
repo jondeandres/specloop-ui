@@ -1,5 +1,6 @@
 pub mod init;
 pub mod registry;
+pub mod theme;
 pub mod tools;
 pub mod watcher;
 pub mod workspace;
@@ -10,6 +11,7 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 use registry::{ProjectEntry, Store};
+use theme::{Theme, THEME_SETTING};
 use tools::{ShellQuery, ToolOverrides, ToolSettings, CLAUDE_SETTING, NODE_SETTING};
 use watcher::WatcherSet;
 
@@ -168,6 +170,27 @@ fn set_tool_settings(
     resolve_tool_settings(&state)
 }
 
+/// The current theme preference (R12, ADR-009). Stored in the `settings` table;
+/// an absent or unknown value defaults to `System`, so first launch follows the
+/// OS. The frontend resolves `System` to light/dark itself.
+#[tauri::command]
+fn get_theme(state: tauri::State<'_, AppState>) -> Result<Theme, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let stored = store.get_setting(THEME_SETTING).map_err(|e| e.to_string())?;
+    Ok(Theme::parse(stored.as_deref()))
+}
+
+/// Persist the theme preference and echo it back. Survives a restart via the
+/// SQLite `settings` table.
+#[tauri::command]
+fn set_theme(state: tauri::State<'_, AppState>, theme: Theme) -> Result<Theme, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_setting(THEME_SETTING, theme.as_str())
+        .map_err(|e| e.to_string())?;
+    Ok(theme)
+}
+
 /// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
 /// is discovered. Falls back to an unlikely path if the home dir is unknown, so
 /// discovery simply finds nothing rather than panicking.
@@ -234,7 +257,9 @@ pub fn run() {
             new_project,
             read_workspace,
             get_tool_settings,
-            set_tool_settings
+            set_tool_settings,
+            get_theme,
+            set_theme
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

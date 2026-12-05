@@ -4,15 +4,17 @@ import type { Task } from "./ipc/types/Task";
 import type { TaskStatus } from "./ipc/types/TaskStatus";
 import type { Workspace } from "./ipc/types/Workspace";
 
-/** A distinct colour per status so the sidebar is scannable (R6, criterion 1). */
+/** A distinct colour per status so the sidebar is scannable (R6, criterion 1).
+    Every value is a design token (tokens.css), so the badges follow the theme and
+    the raw-colour scan stays clean; `other` falls back to a neutral text tone. */
 const STATUS_COLOR: Record<TaskStatus, string> = {
-  todo: "#888",
-  in_progress: "#1a73e8",
-  done: "#1e8e3e",
-  blocked: "#b00020",
-  obsolete: "#9e9e9e",
-  checkpoint: "#b8860b",
-  other: "#555",
+  todo: "var(--st-todo)",
+  in_progress: "var(--st-progress)",
+  done: "var(--st-done)",
+  blocked: "var(--st-blocked)",
+  obsolete: "var(--st-obsolete)",
+  checkpoint: "var(--st-checkpoint)",
+  other: "var(--text-3)",
 };
 
 /** Human label for a status, e.g. `in_progress` → "in progress". */
@@ -45,7 +47,7 @@ function StatusBadge({ status }: { status: TaskStatus }) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <section style={{ marginBottom: "1.25rem" }}>
-      <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.8rem", textTransform: "uppercase", color: "#777" }}>
+      <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.8rem", textTransform: "uppercase", color: "var(--text-3)" }}>
         {label}
       </h3>
       {children}
@@ -74,7 +76,7 @@ function TaskDetails({ task }: { task: Task }) {
         {task.covers.length > 0 ? (
           <span>{task.covers.join(", ")}</span>
         ) : (
-          <span style={{ color: "#999" }}>none</span>
+          <span style={{ color: "var(--text-3)" }}>none</span>
         )}
       </Field>
 
@@ -86,7 +88,7 @@ function TaskDetails({ task }: { task: Task }) {
             ))}
           </ul>
         ) : (
-          <span style={{ color: "#999" }}>none</span>
+          <span style={{ color: "var(--text-3)" }}>none</span>
         )}
       </Field>
 
@@ -100,7 +102,7 @@ function TaskDetails({ task }: { task: Task }) {
             ))}
           </ul>
         ) : (
-          <span style={{ color: "#999" }}>none</span>
+          <span style={{ color: "var(--text-3)" }}>none</span>
         )}
       </Field>
 
@@ -109,7 +111,7 @@ function TaskDetails({ task }: { task: Task }) {
           <ul style={{ margin: 0, paddingLeft: "1.2rem" }}>
             {task.notes.map((n, i) => (
               <li key={i} style={{ marginBottom: "0.5rem" }}>
-                <span style={{ color: "#777", fontSize: "0.8rem" }}>
+                <span style={{ color: "var(--text-3)", fontSize: "0.8rem" }}>
                   {[n.date, n.kind].filter(Boolean).join(" · ")}
                 </span>
                 {n.text && <div style={{ whiteSpace: "pre-wrap" }}>{n.text}</div>}
@@ -117,7 +119,7 @@ function TaskDetails({ task }: { task: Task }) {
             ))}
           </ul>
         ) : (
-          <span style={{ color: "#999" }}>none</span>
+          <span style={{ color: "var(--text-3)" }}>none</span>
         )}
       </Field>
     </div>
@@ -137,7 +139,7 @@ export default function TasksSection({ workspace }: { workspace: Workspace }) {
   const [selectedId, setSelectedId] = useState<string | null>(tasks[0]?.id ?? null);
 
   if (tasks.length === 0) {
-    return <p style={{ color: "#777" }}>This project has no tasks yet.</p>;
+    return <p style={{ color: "var(--text-3)" }}>This project has no tasks yet.</p>;
   }
 
   const selected = tasks.find((t) => t.id === selectedId) ?? tasks[0];
@@ -152,8 +154,8 @@ export default function TasksSection({ workspace }: { workspace: Workspace }) {
             display: "flex",
             alignItems: "center",
             gap: "1rem",
-            background: "#fff8e1",
-            border: "1px solid #f0d58a",
+            background: "var(--st-waiting-bg)",
+            border: "1px solid var(--st-waiting)",
             borderRadius: 6,
             padding: "0.6rem 0.9rem",
             marginBottom: "1rem",
@@ -169,7 +171,7 @@ export default function TasksSection({ workspace }: { workspace: Workspace }) {
         </div>
       )}
 
-      <p style={{ color: "#777", fontSize: "0.85rem", margin: "0 0 1rem" }}>
+      <p style={{ color: "var(--text-3)", fontSize: "0.85rem", margin: "0 0 1rem" }}>
         Tasks are read-only here; they change through the spec.
       </p>
 
@@ -191,14 +193,14 @@ export default function TasksSection({ workspace }: { workspace: Workspace }) {
                   gap: "0.5rem",
                   textAlign: "left",
                   padding: "0.5rem 0.6rem",
-                  border: active ? "1px solid #1a73e8" : "1px solid #ddd",
+                  border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
                   borderRadius: 6,
-                  background: active ? "#eef4fe" : "white",
+                  background: active ? "var(--accent-subtle)" : "var(--bg)",
                   cursor: "pointer",
                   font: "inherit",
                 }}
               >
-                <span style={{ fontVariantNumeric: "tabular-nums", color: "#999" }}>{t.id}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--text-3)" }}>{t.id}</span>
                 <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
                   {t.title}
                 </span>

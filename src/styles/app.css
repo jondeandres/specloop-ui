@@ -1,0 +1,119 @@
+/* App stylesheet (ADR-009).
+   Order matters:
+   1. tokens.css is imported UNLAYERED so its :root / :root[data-theme="dark"]
+      variables win over anything Tailwind emits and are the one source of truth.
+   2. Tailwind v4 is pulled in, then its default colour palette is removed
+      (--color-*: initial) so no off-token colour can be written with a utility.
+   3. @theme inline maps every design token to a Tailwind utility namespace, so
+      utilities (bg-bg, text-text-2, border-border, rounded-md, …) resolve to the
+      token CSS variables and therefore re-theme automatically with data-theme.
+   4. Bundled fonts (Inter, JetBrains Mono) load from local woff2 assets, so the
+      app needs no network for its typography (R12). */
+
+@import "./tokens.css";
+@import "tailwindcss";
+
+/* Bundled fonts — 400/500/600, the weights the type scale uses. The @fontsource
+   stylesheets @font-face the local woff2 files, which Vite fingerprints and
+   copies into the bundle; nothing is fetched from a CDN. */
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+
+/* Drop Tailwind's entire default colour palette: off-token colours cannot be
+   produced by a utility, which is what the raw-colour scan enforces in code. */
+@theme {
+  --color-*: initial;
+}
+
+/* Map the design tokens onto Tailwind's namespaces with `inline` so utilities
+   emit `var(--token)` directly (not a resolved value) and follow data-theme. */
+@theme inline {
+  /* Surfaces */
+  --color-bg: var(--bg);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-bg-muted: var(--bg-muted);
+  --color-bg-raised: var(--bg-raised);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+
+  /* Text */
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+
+  /* Accent */
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-subtle: var(--accent-subtle);
+  --color-focus: var(--focus);
+
+  /* Status foregrounds and tints */
+  --color-st-todo: var(--st-todo);
+  --color-st-todo-bg: var(--st-todo-bg);
+  --color-st-progress: var(--st-progress);
+  --color-st-progress-bg: var(--st-progress-bg);
+  --color-st-done: var(--st-done);
+  --color-st-done-bg: var(--st-done-bg);
+  --color-st-blocked: var(--st-blocked);
+  --color-st-blocked-bg: var(--st-blocked-bg);
+  --color-st-waiting: var(--st-waiting);
+  --color-st-waiting-bg: var(--st-waiting-bg);
+  --color-st-checkpoint: var(--st-checkpoint);
+  --color-st-checkpoint-bg: var(--st-checkpoint-bg);
+  --color-st-obsolete: var(--st-obsolete);
+  --color-st-obsolete-bg: var(--st-obsolete-bg);
+
+  /* Diff + comment highlight */
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-del: var(--diff-del);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-mark: var(--mark);
+  --color-mark-active: var(--mark-active);
+
+  /* Type */
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --text-xs: var(--fs-xs);
+  --text-sm: var(--fs-sm);
+  --text-md: var(--fs-md);
+  --text-lg: var(--fs-lg);
+  --text-xl: var(--fs-xl);
+  --text-2xl: var(--fs-2xl);
+
+  /* Spacing (4px grid) */
+  --spacing-1: var(--sp-1);
+  --spacing-2: var(--sp-2);
+  --spacing-3: var(--sp-3);
+  --spacing-4: var(--sp-4);
+  --spacing-5: var(--sp-5);
+  --spacing-6: var(--sp-6);
+  --spacing-8: var(--sp-8);
+  --spacing-10: var(--sp-10);
+
+  /* Radius */
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
+
+  /* Elevation */
+  --shadow-sm: var(--shadow-sm);
+  --shadow-pop: var(--shadow-pop);
+}
+
+/* App baseline: the body uses the design font and surface colours so the whole
+   window inherits the theme. */
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+}

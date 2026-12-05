@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { ProjectEntry } from "./types/ProjectEntry";
+import type { Theme } from "./types/Theme";
 import type { ToolSettings } from "./types/ToolSettings";
 import type { Workspace } from "./types/Workspace";
 
@@ -64,6 +65,20 @@ export function getToolSettings(): Promise<ToolSettings> {
  */
 export function setToolSettings(node: string, claude: string): Promise<ToolSettings> {
   return invoke<ToolSettings>("set_tool_settings", { node, claude });
+}
+
+/**
+ * The persisted theme preference (R12, ADR-009): `"light" | "dark" | "system"`.
+ * An unset preference resolves to `"system"` (first launch follows the OS). The
+ * `ThemeProvider` resolves `"system"` to light/dark itself via `matchMedia`.
+ */
+export function getTheme(): Promise<Theme> {
+  return invoke<Theme>("get_theme");
+}
+
+/** Persist the theme preference; survives a restart. Echoes the saved value. */
+export function setTheme(theme: Theme): Promise<Theme> {
+  return invoke<Theme>("set_theme", { theme });
 }
 
 /**

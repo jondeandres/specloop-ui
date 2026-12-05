@@ -54,17 +54,17 @@ export default function ProjectShell({
 
   function renderSection() {
     if (section !== "Tasks") {
-      return <p style={{ color: "#777" }}>{section} section — coming soon.</p>;
+      return <p style={{ color: "var(--text-3)" }}>{section} section — coming soon.</p>;
     }
     if (error) {
       return (
-        <p role="alert" style={{ color: "#b00020" }}>
+        <p role="alert" style={{ color: "var(--st-blocked)" }}>
           {error}
         </p>
       );
     }
     if (!workspace) {
-      return <p style={{ color: "#777" }}>Loading tasks…</p>;
+      return <p style={{ color: "var(--text-3)" }}>Loading tasks…</p>;
     }
     return <TasksSection workspace={workspace} />;
   }

@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { ThemeProvider } from "./theme/ThemeProvider";
+import "./styles/app.css";
 
 // E2E only: when the bundle is built with VITE_E2E=1 (the Playwright webServer
 // does this), install the fake Tauri backend and expose its controls on `window`
@@ -17,7 +19,9 @@ async function maybeInstallFakeBackend(): Promise<void> {
 maybeInstallFakeBackend().finally(() => {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <App />
+      <ThemeProvider>
+        <App />
+      </ThemeProvider>
     </React.StrictMode>,
   );
 });

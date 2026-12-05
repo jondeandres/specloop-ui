@@ -101,7 +101,7 @@ export default function ProjectList({
       </header>
 
       {error && (
-        <p role="alert" style={{ color: "#b00020" }}>
+        <p role="alert" style={{ color: "var(--st-blocked)" }}>
           {error}
         </p>
       )}
@@ -114,7 +114,7 @@ export default function ProjectList({
             <li
               key={p.path}
               style={{
-                border: "1px solid #ddd",
+                border: "1px solid var(--border)",
                 borderRadius: 8,
                 padding: "0.75rem 1rem",
                 marginBottom: "0.5rem",
@@ -137,8 +137,8 @@ export default function ProjectList({
                 }}
               >
                 <div style={{ fontWeight: 600 }}>{p.name}</div>
-                <div style={{ color: "#555", fontSize: "0.85rem" }}>{p.path}</div>
-                <div style={{ color: "#333", fontSize: "0.85rem" }}>{p.status_line}</div>
+                <div style={{ color: "var(--text-3)", fontSize: "0.85rem" }}>{p.path}</div>
+                <div style={{ color: "var(--text-2)", fontSize: "0.85rem" }}>{p.status_line}</div>
               </button>
               <button onClick={() => handleRemove(p.path)}>Remove from list</button>
             </li>

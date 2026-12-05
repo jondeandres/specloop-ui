@@ -1,0 +1,119 @@
+/* Specloop UI design tokens (R12).
+   Source of truth for colour, type, spacing, radius and elevation.
+   The app imports this file verbatim; components use only these variables (no raw hex).
+   Theme: light is :root; dark is :root[data-theme="dark"]. The app resolves "system"
+   to light or dark itself and always sets data-theme on <html>. */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #ffffff;            /* main content */
+  --bg-subtle: #f7f7f8;     /* rail, sidebars, panels */
+  --bg-muted: #efeff1;      /* hover, selected row, code */
+  --bg-raised: #ffffff;     /* dialogs, palette, popovers */
+  --border: #e4e4e7;
+  --border-strong: #d1d1d6;
+
+  /* Text */
+  --text: #18181b;          /* primary, 17.4:1 on --bg */
+  --text-2: #52525b;        /* secondary, 7.7:1 */
+  --text-3: #6b6b74;        /* meta, placeholders, 5.3:1 */
+
+  /* Accent (Linear-style indigo) */
+  --accent: #5b63d3;
+  --accent-hover: #4b53c4;
+  --accent-fg: #ffffff;
+  --accent-subtle: #eef0fc;
+  --focus: #5b63d3;
+
+  /* Status: fg is text-safe (>= 4.5:1 on --bg), bg is a pill/row tint */
+  --st-todo: #6b6b74;        --st-todo-bg: #f1f1f3;
+  --st-progress: #1f63d6;    --st-progress-bg: #e9f0fd;
+  --st-done: #167a3e;        --st-done-bg: #e8f6ee;
+  --st-blocked: #c4302b;     --st-blocked-bg: #fdecec;
+  --st-waiting: #a35a00;     --st-waiting-bg: #fdf3e2;  /* waiting for the user, NEEDS_HUMAN */
+  --st-checkpoint: #7246c9;  --st-checkpoint-bg: #f2edfc;
+  --st-obsolete: #8a8a93;    --st-obsolete-bg: #f4f4f5;
+
+  /* Diff */
+  --diff-add: #167a3e;  --diff-add-bg: #e8f6ee;
+  --diff-del: #c4302b;  --diff-del-bg: #fdecec;
+
+  /* Comment highlight */
+  --mark: #fff1b8;  --mark-active: #ffe27a;
+
+  /* Type */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --fs-xs: 12px;   /* meta, pills, kbd */
+  --fs-sm: 13px;   /* default UI text, lists, feed */
+  --fs-md: 14px;   /* body copy in rendered markdown, inputs */
+  --fs-lg: 16px;   /* panel titles, current task */
+  --fs-xl: 20px;   /* page / document h2 */
+  --fs-2xl: 24px;  /* document h1, home title */
+  --lh-tight: 1.25;
+  --lh: 1.5;
+  --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600;
+
+  /* Spacing (4px grid) */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
+
+  /* Radius */
+  --r-sm: 4px;   /* pills, kbd */
+  --r-md: 6px;   /* buttons, inputs, rows */
+  --r-lg: 8px;   /* cards, panels */
+  --r-xl: 12px;  /* dialogs, palette, window */
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgba(16, 16, 24, .06);
+  --shadow-pop: 0 12px 32px rgba(16, 16, 24, .16), 0 2px 6px rgba(16, 16, 24, .08);
+  --overlay: rgba(16, 16, 24, .32);
+
+  /* Layout */
+  --rail-w: 232px;
+  --header-h: 48px;
+  --sidepanel-w: 300px;   /* task list, status panel, comment margin */
+
+  /* Motion */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --dur: 140ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #101012;
+  --bg-subtle: #161618;
+  --bg-muted: #1f1f23;
+  --bg-raised: #1b1b1f;
+  --border: #27272c;
+  --border-strong: #36363d;
+
+  --text: #ededf0;
+  --text-2: #a8a8b3;
+  --text-3: #8c8c97;
+
+  --accent: #7f87f2;
+  --accent-hover: #959cf5;
+  --accent-fg: #0e0f1f;
+  --accent-subtle: #1f2142;
+  --focus: #8f96f5;
+
+  --st-todo: #8c8c97;        --st-todo-bg: #222226;
+  --st-progress: #6aa5ff;    --st-progress-bg: #15233b;
+  --st-done: #4fd08a;        --st-done-bg: #12291c;
+  --st-blocked: #ff7b72;     --st-blocked-bg: #351817;
+  --st-waiting: #f5b544;     --st-waiting-bg: #33260f;
+  --st-checkpoint: #b39bff;  --st-checkpoint-bg: #251c3d;
+  --st-obsolete: #74747e;    --st-obsolete-bg: #1c1c20;
+
+  --diff-add: #4fd08a;  --diff-add-bg: #12291c;
+  --diff-del: #ff7b72;  --diff-del-bg: #351817;
+
+  --mark: #4a3d0c;  --mark-active: #6b5810;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+  --overlay: rgba(0, 0, 0, .5);
+}

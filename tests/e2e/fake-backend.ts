@@ -14,6 +14,7 @@ import { emit } from "@tauri-apps/api/event";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
+import type { Theme } from "../../src/ipc/types/Theme";
 import type { ToolSettings } from "../../src/ipc/types/ToolSettings";
 import type { Workspace } from "../../src/ipc/types/Workspace";
 import {
@@ -129,6 +130,24 @@ function saveRegistry(rows: Row[]): void {
 let memRegistry: Row[] = [];
 let addSeq = 0;
 let nextFolderPick: string | null = null;
+
+// R12/ADR-009: the theme preference, stand-in for the real SQLite `settings`
+// `theme` row. Persisted in localStorage when available so it survives a page
+// reload (the UI-layer analogue of the choice surviving an app restart); an
+// unset preference resolves to "system", exactly like `theme::Theme::parse`.
+const THEME_KEY = "specloop-fake-theme";
+let memTheme: Theme = "system";
+
+function loadTheme(): Theme {
+  if (!hasLocalStorage()) return memTheme;
+  const raw = globalThis.localStorage.getItem(THEME_KEY);
+  return raw === "light" || raw === "dark" ? raw : "system";
+}
+
+function saveTheme(theme: Theme): void {
+  memTheme = theme;
+  if (hasLocalStorage()) globalThis.localStorage.setItem(THEME_KEY, theme);
+}
 
 // R11: per-path workspace overrides. When set, `read_workspace` returns the
 // override instead of the fixture snapshot — this is how an e2e simulates the
@@ -290,6 +309,17 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return resolveToolSettings();
     }
 
+    // Theme preference (task 012, ADR-009). Persisted (localStorage) so a page
+    // reload re-reads the saved choice, as the real SQLite store does on restart.
+    case "get_theme":
+      return loadTheme();
+    case "set_theme": {
+      const theme = args?.theme;
+      const value: Theme = theme === "light" || theme === "dark" ? theme : "system";
+      saveTheme(value);
+      return value;
+    }
+
     // Dialog plugin: the folder picker. The e2e seeds the pick via
     // `setNextFolderPick`; `null` means the user cancelled.
     case "plugin:dialog|open":
@@ -349,6 +379,7 @@ export function resetFakeBackend(): void {
   shellQuery = defaultShellQuery();
   toolOverrides = { node: "", claude: "" };
   saveRegistry([]);
+  saveTheme("system");
 }
 
 /**
