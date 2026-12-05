@@ -1,4 +1,6 @@
 pub mod init;
+pub mod protocol;
+pub mod supervisor;
 pub mod registry;
 pub mod theme;
 pub mod tools;
