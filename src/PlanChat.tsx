@@ -89,6 +89,11 @@ export default function PlanChat({
         // The agent paused for the user (R9): show the card until answered.
         setQuestion({ id, questions });
       },
+      onProposal: () => {
+        // A spec proposal (R4) is shown and decided in the Spec tab (ProjectShell
+        // subscribes separately). The turn stays busy until the user decides;
+        // nothing to render in the transcript here.
+      },
     });
     return () => {
       unlisten.then((off) => off()).catch(() => {});

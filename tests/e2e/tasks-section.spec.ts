@@ -123,13 +123,14 @@ test("[T014] the section is read-only — no edit controls", async ({ page }) =>
 test("[T014] an unsynced spec-change shows the banner with id and summary; synced does not", async ({
   page,
 }) => {
-  // tasks-rich has one unsynced change (C002) → banner with a disabled Sync action.
+  // tasks-rich has one unsynced change (C002) → banner with a Sync action
+  // (wired to post /specloop:tasks-sync into the Plan chat since task 021).
   await openTasksSection(page, "tasks-rich");
   const banner = page.getByTestId("unsynced-banner");
   await expect(banner).toBeVisible();
   await expect(banner).toContainText("C002");
   await expect(banner).toContainText("Add a `todo remove <index>` requirement");
-  await expect(banner.getByTestId("sync-tasks")).toBeDisabled();
+  await expect(banner.getByTestId("sync-tasks")).toBeEnabled();
 
   // done has every change synced → no banner. Return home first.
   await page.getByRole("button", { name: "All projects" }).click();

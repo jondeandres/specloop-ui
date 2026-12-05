@@ -181,7 +181,11 @@ function saveChat(store: ChatStore): void {
 // `multi_select`). The answer the spec sends is recorded in `lastAnswer`.
 type FakeQuestionOption = { label: string; description: string };
 type FakeQuestion = { question: string; header: string; options: FakeQuestionOption[]; multi_select: boolean };
-type ChatReply = { deltas: string[]; session_id: string; question?: FakeQuestion[] };
+// A scripted spec proposal (R4): when set, the next turn emits a
+// `plan-chat-proposal` event and pauses until `decide_plan_proposal`, mirroring
+// the real sidecar holding the `Edit`/`Write` call.
+type FakeProposal = { path: string; before: string; after: string };
+type ChatReply = { deltas: string[]; session_id: string; question?: FakeQuestion[]; proposal?: FakeProposal };
 let nextChatReply: ChatReply = { deltas: ["Hello", " there"], session_id: "sdk-sess-1" };
 let lastResume: string | null = null;
 // The id the fake uses for a scripted question turn, and a resolver the turn
@@ -189,6 +193,11 @@ let lastResume: string | null = null;
 const QUESTION_ID = "fake-q-1";
 let pendingAnswer: ((answers: Record<string, string>) => void) | null = null;
 let lastAnswer: { id: string; answers: Record<string, string> } | null = null;
+// The id for a scripted proposal turn, a resolver the turn awaits until the spec
+// decides via `decide_plan_proposal`, and the last decision (for assertions).
+const PROPOSAL_ID = "fake-p-1";
+let pendingDecision: (() => void) | null = null;
+let lastDecision: { id: string; accept: boolean; message: string } | null = null;
 // When true, `cancel_plan_chat` was called before the current turn streamed its
 // `done`; the fake then suppresses that turn's `done` (the real backend's abort
 // ends the turn with no `chat_done`).
@@ -409,11 +418,15 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
     }
     case "cancel_plan_chat": {
       cancelled = true;
-      // Release a turn waiting on an unanswered question so it ends quietly
-      // (the `cancelled` flag makes `streamReply` return without streaming).
-      const waiting = pendingAnswer;
+      // Release a turn waiting on an unanswered question or an undecided
+      // proposal so it ends quietly (the `cancelled` flag makes `streamReply`
+      // return without streaming).
+      const waitingAnswer = pendingAnswer;
       pendingAnswer = null;
-      waiting?.({});
+      waitingAnswer?.({});
+      const waitingDecision = pendingDecision;
+      pendingDecision = null;
+      waitingDecision?.();
       return null;
     }
     case "answer_plan_chat": {
@@ -423,6 +436,18 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       const resolve = pendingAnswer;
       pendingAnswer = null;
       resolve?.(answers);
+      return null;
+    }
+    case "decide_plan_proposal": {
+      // R4: accept/reject the held spec proposal; the turn then resumes.
+      lastDecision = {
+        id: String(args?.id ?? ""),
+        accept: Boolean(args?.accept),
+        message: String(args?.message ?? ""),
+      };
+      const resolve = pendingDecision;
+      pendingDecision = null;
+      resolve?.();
       return null;
     }
 
@@ -538,6 +563,15 @@ async function streamReply(project: string): Promise<void> {
     // A cancel while waiting clears `pendingAnswer` and sets `cancelled`.
     if (cancelled) return;
   }
+  // A scripted proposal pauses the turn until the spec accepts/rejects (R4),
+  // like the real sidecar holding the `Edit`/`Write` on docs/spec.md.
+  if (reply.proposal) {
+    await emitEvent("plan-chat-proposal", { project, id: PROPOSAL_ID, ...reply.proposal });
+    await new Promise<void>((resolve) => {
+      pendingDecision = () => resolve();
+    });
+    if (cancelled) return;
+  }
   for (const text of reply.deltas) {
     if (cancelled) return;
     await emitEvent("plan-chat-delta", { project, text });
@@ -586,9 +620,27 @@ export function setNextChatQuestion(reply: {
   nextChatReply = reply;
 }
 
+/**
+ * Script a spec proposal (R4) into the next turn: the turn emits a
+ * `plan-chat-proposal`, pauses until `decide_plan_proposal`, then streams
+ * `deltas`. `proposal` is the `{path, before, after}` the diff view renders.
+ */
+export function setNextChatProposal(reply: {
+  proposal: FakeProposal;
+  deltas: string[];
+  session_id: string;
+}): void {
+  nextChatReply = reply;
+}
+
 /** The answer the last `answer_plan_chat` received (id + answers), or null. */
 export function getLastAnswer(): { id: string; answers: Record<string, string> } | null {
   return lastAnswer;
+}
+
+/** The last `decide_plan_proposal` (id + accept + message), or null. */
+export function getLastDecision(): { id: string; accept: boolean; message: string } | null {
+  return lastDecision;
 }
 
 /** The resume (SDK session) id the last `send_plan_chat` would have passed. */
@@ -625,6 +677,8 @@ export function resetFakeBackend(): void {
   cancelled = false;
   pendingAnswer = null;
   lastAnswer = null;
+  pendingDecision = null;
+  lastDecision = null;
   saveRegistry([]);
   saveTheme("system");
   saveChat({ messages: {}, sessions: {} });

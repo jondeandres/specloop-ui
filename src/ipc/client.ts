@@ -22,6 +22,8 @@ export const PLAN_CHAT_DONE = "plan-chat-done";
 export const PLAN_CHAT_ERROR = "plan-chat-error";
 /** Plan-chat event for an agent question (R9): the turn is awaiting an answer. */
 export const PLAN_CHAT_QUESTION = "plan-chat-question";
+/** Plan-chat event for a proposed spec edit (R4): the turn awaits Accept/Reject. */
+export const PLAN_CHAT_PROPOSAL = "plan-chat-proposal";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -154,6 +156,22 @@ export function answerPlanChat(
   return invoke<void>("answer_plan_chat", { project, id, answers });
 }
 
+/**
+ * Accept or reject the agent's pending spec proposal (R4, ADR-003). `id` is the
+ * proposal turn's correlation id (from the `plan-chat-proposal` event). Accept
+ * (`accept: true`) lets the edit through — the spec-edit skill then logs `C00N`
+ * and commits; reject denies it with `message` (the agent is told). The turn
+ * then continues streaming `plan-chat-*` events.
+ */
+export function decidePlanProposal(
+  project: string,
+  id: string,
+  accept: boolean,
+  message: string,
+): Promise<void> {
+  return invoke<void>("decide_plan_proposal", { project, id, accept, message });
+}
+
 // --- Spec comments (R3) -----------------------------------------------------
 
 /** Every comment on a project's spec (oldest first). */
@@ -229,6 +247,16 @@ export interface PlanChatQuestion {
   questions: QuestionItem[];
 }
 
+/** Payload of a `plan-chat-proposal` event (R4): a proposed spec edit. */
+export interface PlanChatProposal {
+  project: string;
+  /** The turn's correlation id to pass to `decidePlanProposal`. */
+  id: string;
+  path: string;
+  before: string;
+  after: string;
+}
+
 /**
  * Subscribe to a project's plan-chat stream. `onDelta` fires per streamed chunk,
  * `onDone` when the turn finishes, `onError` on a failed turn, `onQuestion` when
@@ -242,6 +270,7 @@ export function onPlanChat(
     onDone: () => void;
     onError: (message: string) => void;
     onQuestion: (id: string, questions: QuestionItem[]) => void;
+    onProposal: (proposal: PlanChatProposal) => void;
   },
 ): Promise<() => void> {
   const subs = Promise.all([
@@ -257,6 +286,24 @@ export function onPlanChat(
     listen<PlanChatQuestion>(PLAN_CHAT_QUESTION, (e) => {
       if (e.payload.project === project) handlers.onQuestion(e.payload.id, e.payload.questions);
     }),
+    listen<PlanChatProposal>(PLAN_CHAT_PROPOSAL, (e) => {
+      if (e.payload.project === project) handlers.onProposal(e.payload);
+    }),
   ]);
   return subs.then((offs) => () => offs.forEach((off) => off()));
+}
+
+/**
+ * Subscribe only to a project's spec-proposal events (R4). The shell uses this
+ * so the proposal view (Spec tab) can appear whatever sub-tab is open, without
+ * coupling to the chat transcript's subscription. Returns a promise of an
+ * unlisten function.
+ */
+export function onPlanChatProposal(
+  project: string,
+  onProposal: (proposal: PlanChatProposal) => void,
+): Promise<() => void> {
+  return listen<PlanChatProposal>(PLAN_CHAT_PROPOSAL, (e) => {
+    if (e.payload.project === project) onProposal(e.payload);
+  });
 }

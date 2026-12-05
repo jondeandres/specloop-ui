@@ -148,7 +148,7 @@ function TaskDetails({ task }: { task: Task }) {
 }
 
 /** The amber unsynced banner (prototype `.banner.warn`, S6) + Sync tasks. */
-function UnsyncedBanner({ changes }: { changes: SpecChange[] }) {
+function UnsyncedBanner({ changes, onSyncTasks }: { changes: SpecChange[]; onSyncTasks?: () => void }) {
   const n = changes.length;
   return (
     <div
@@ -171,8 +171,8 @@ function UnsyncedBanner({ changes }: { changes: SpecChange[] }) {
       <button
         type="button"
         data-testid="sync-tasks"
-        disabled
-        title="Available from the Plan section (coming soon)"
+        disabled={!onSyncTasks}
+        onClick={onSyncTasks}
         className="btn btn-pri"
       >
         Sync tasks
@@ -189,7 +189,14 @@ function UnsyncedBanner({ changes }: { changes: SpecChange[] }) {
  * Sync tasks action. Styling is tokens-only via Tailwind utilities and the
  * shared .btn classes — no inline colours (raw-colour scan + noInlineStyles).
  */
-export default function TasksSection({ workspace }: { workspace: Workspace }) {
+export default function TasksSection({
+  workspace,
+  onSyncTasks,
+}: {
+  workspace: Workspace;
+  /** Send `/specloop:tasks-sync` to the plan chat (R4/R6); banner enabled when set. */
+  onSyncTasks?: () => void;
+}) {
   const { tasks } = workspace;
   const [selectedId, setSelectedId] = useState<string | null>(tasks[0]?.id ?? null);
 
@@ -203,7 +210,7 @@ export default function TasksSection({ workspace }: { workspace: Workspace }) {
 
   return (
     <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]">
-      {unsynced.length > 0 && <UnsyncedBanner changes={unsynced} />}
+      {unsynced.length > 0 && <UnsyncedBanner changes={unsynced} onSyncTasks={onSyncTasks} />}
 
       <div className="grid min-h-0 grid-cols-[var(--sidepanel-w)_minmax(0,1fr)]">
         <nav

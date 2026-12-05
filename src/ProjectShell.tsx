@@ -1,11 +1,27 @@
 import { useEffect, useState } from "react";
+import { CheckCircle2 } from "lucide-react";
 
 import PlanChat from "./PlanChat";
 import SpecViewer from "./SpecViewer";
+import SpecProposal from "./proposals/SpecProposal";
 import TasksSection from "./TasksSection";
-import { onWorkspaceChanged, readWorkspace } from "./ipc/client";
+import {
+  decidePlanProposal,
+  deleteComment,
+  listComments,
+  onPlanChatProposal,
+  onWorkspaceChanged,
+  readWorkspace,
+  type PlanChatProposal,
+} from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
+import type { Comment } from "./ipc/types/Comment";
 import type { Workspace } from "./ipc/types/Workspace";
+
+/** The message the "Sync tasks" action posts to the plan chat (R4/R6). */
+const TASKS_SYNC_MESSAGE = "/specloop:tasks-sync";
+/** The rejection reason handed to the agent (design.md → Spec proposal). */
+const PROPOSAL_REJECT_MESSAGE = "The user rejected this spec edit.";
 
 /** Plan sub-tabs (prototype S2 subnav). Chat is R2; Spec is R3; Architecture is R5. */
 const PLAN_TABS = [
@@ -39,6 +55,14 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
   // A comments → chat message (R3): set when the user sends from the Spec tab,
   // handed to PlanChat to post once on the Chat tab, then cleared.
   const [pendingChat, setPendingChat] = useState<string | null>(null);
+  // A pending spec proposal (R4): set when the agent proposes an edit to
+  // docs/spec.md; the Spec tab shows the diff until the user decides.
+  const [proposal, setProposal] = useState<PlanChatProposal | null>(null);
+  // The open comments when a proposal arrives, offered for "mark resolved".
+  const [proposalComments, setProposalComments] = useState<Comment[]>([]);
+  // After an accepted edit (R4, prototype S4b): show the accepted banner that
+  // offers Sync tasks. Cleared on Later or when the user leaves the Spec tab.
+  const [accepted, setAccepted] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +89,52 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
       unlisten.then((off) => off()).catch(() => {});
     };
   }, [project.path]);
+
+  // R4: the agent proposes a spec edit. Show the diff on the Spec tab whatever
+  // sub-tab is open, so switch to it and load the open comments for "mark
+  // resolved on accept". The subscription is separate from the chat transcript's.
+  useEffect(() => {
+    const unlisten = onPlanChatProposal(project.path, (p) => {
+      setAccepted(false);
+      setProposal(p);
+      setSection("plan");
+      setPlanTab("spec");
+      listComments(project.path)
+        .then(setProposalComments)
+        .catch(() => setProposalComments([]));
+    });
+    return () => {
+      unlisten.then((off) => off()).catch(() => {});
+    };
+  }, [project.path]);
+
+  // Send `/specloop:tasks-sync` into the plan chat (R4/R6), from the accepted
+  // banner or the Tasks unsynced banner.
+  function syncTasks() {
+    setPlanTab("chat");
+    setSection("plan");
+    setPendingChat(TASKS_SYNC_MESSAGE);
+    setAccepted(false);
+  }
+
+  // Accept the pending proposal (R4): allow the edit, resolve the ticked
+  // comments, and show the accepted banner offering Sync tasks.
+  function acceptProposal(resolveIds: number[]) {
+    if (!proposal) return;
+    decidePlanProposal(project.path, proposal.id, true, "").catch(() => {});
+    Promise.all(resolveIds.map((id) => deleteComment(id).catch(() => false))).catch(() => {});
+    setProposal(null);
+    setProposalComments([]);
+    setAccepted(true);
+  }
+
+  // Reject the pending proposal (R4): deny the edit; the spec is unchanged.
+  function rejectProposal() {
+    if (!proposal) return;
+    decidePlanProposal(project.path, proposal.id, false, PROPOSAL_REJECT_MESSAGE).catch(() => {});
+    setProposal(null);
+    setProposalComments([]);
+  }
 
   const done = workspace?.summary.done ?? project.done;
   const total = workspace?.summary.total ?? project.total;
@@ -124,6 +194,20 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
       );
     }
     if (planTab === "spec") {
+      // R4: a pending proposal replaces the spec view with the diff (prototype S4)
+      // until the user accepts or rejects it.
+      if (proposal) {
+        return (
+          <SpecProposal
+            path={proposal.path}
+            before={proposal.before}
+            after={proposal.after}
+            comments={proposalComments}
+            onAccept={acceptProposal}
+            onReject={rejectProposal}
+          />
+        );
+      }
       // R3: the spec is part of the workspace read refetched on workspace-changed,
       // so an external edit re-renders. Empty state when docs/spec.md is missing
       // links to the chat (switches the sub-tab).
@@ -138,17 +222,20 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
         return <p className="p-6 text-text-3">Loading spec…</p>;
       }
       return (
-        <SpecViewer
-          project={project.path}
-          specMarkdown={workspace.spec_markdown}
-          onGoToChat={() => setPlanTab("chat")}
-          onSendToChat={(message) => {
-            // Switch to Chat first so PlanChat is mounted and subscribed before
-            // it posts the turn, then hand it the message to send.
-            setPlanTab("chat");
-            setPendingChat(message);
-          }}
-        />
+        <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]">
+          {accepted ? <AcceptedBanner workspace={workspace} onSync={syncTasks} onLater={() => setAccepted(false)} /> : null}
+          <SpecViewer
+            project={project.path}
+            specMarkdown={workspace.spec_markdown}
+            onGoToChat={() => setPlanTab("chat")}
+            onSendToChat={(message) => {
+              // Switch to Chat first so PlanChat is mounted and subscribed before
+              // it posts the turn, then hand it the message to send.
+              setPlanTab("chat");
+              setPendingChat(message);
+            }}
+          />
+        </div>
       );
     }
     return (
@@ -205,6 +292,49 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
     if (!workspace) {
       return <p className="p-6 text-text-3">Loading tasks…</p>;
     }
-    return <TasksSection workspace={workspace} />;
+    return <TasksSection workspace={workspace} onSyncTasks={syncTasks} />;
   }
+}
+
+/**
+ * The accepted-edit banner (R4, prototype S4b): after an accepted spec edit it
+ * confirms the change and offers Sync tasks (or Later). It names the newest
+ * unsynced spec change from the refetched workspace when one has appeared (the
+ * spec-edit skill logs `C00N` and the watcher refetches), else a generic line.
+ */
+function AcceptedBanner({
+  workspace,
+  onSync,
+  onLater,
+}: {
+  workspace: Workspace;
+  onSync: () => void;
+  onLater: () => void;
+}) {
+  const unsynced = workspace.spec_changes.filter((c) => !c.synced);
+  const newest = unsynced[unsynced.length - 1];
+  return (
+    <div
+      role="status"
+      data-testid="proposal-accepted"
+      className="flex items-center gap-2.5 border-b border-border bg-st-done-bg px-4 py-2 text-sm"
+    >
+      <CheckCircle2 size={16} className="text-st-done" aria-hidden="true" />
+      <p className="m-0 flex-1">
+        {newest ? (
+          <>
+            Accepted. The agent logged it as <b className="font-mono">{newest.id}</b>, not yet synced to tasks.
+          </>
+        ) : (
+          <>Accepted. The agent will log the change and commit it.</>
+        )}
+      </p>
+      <button type="button" data-testid="sync-tasks" className="btn btn-pri" onClick={onSync}>
+        Sync tasks
+      </button>
+      <button type="button" className="btn btn-ghost" onClick={onLater}>
+        Later
+      </button>
+    </div>
+  );
 }

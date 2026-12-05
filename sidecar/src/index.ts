@@ -9,6 +9,8 @@
 // process is stateless beyond the in-flight turn's AbortController.
 
 import { createInterface } from "node:readline";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { stdin, stdout } from "node:process";
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -17,24 +19,41 @@ import { decode, encode, envelope, PROTOCOL_VERSION } from "./protocol/codec.js"
 import type { Envelope } from "./protocol/Envelope.js";
 import type { Message } from "./protocol/codec.js";
 import { runPlanTurn, type QueryFn } from "./sessions/plan.js";
-import { createQuestionController, type QuestionController } from "./policy/questions.js";
+import { createPlanPolicy, type PlanPolicy } from "./policy/plan.js";
+import type { ReadFileFn } from "./policy/specProposal.js";
 
 /** Where the sidecar's handler sends envelope lines (stdout in production). */
 export type LineSink = (line: string) => void;
+
+/** Builds the per-turn workspace file reader (the spec diff's `before`) from a cwd. */
+export type MakeReadFile = (cwd: string) => ReadFileFn;
+
+/** The real reader: read a workspace-relative file under `cwd`; "" if absent. */
+function readFileUnderCwd(cwd: string): ReadFileFn {
+  return (relativePath) => {
+    try {
+      return readFileSync(join(cwd, relativePath), "utf8");
+    } catch {
+      return "";
+    }
+  };
+}
 
 /**
  * Build the sidecar's message handler over an injected `query` and line sink.
  * Separating this from the stdio plumbing lets a test drive the protocol
  * directly (feed lines in, assert the lines out) with a recorded SDK stream.
+ * `makeReadFile` builds the spec reader for the proposal diff (R4); defaults to
+ * reading under the turn's `cwd`, injectable so a test need not touch the disk.
  *
  * Returns `{ announceReady, handleLine }`: call `announceReady()` once at
  * startup, then `handleLine(line)` for each stdin line.
  */
-export function createHandler(queryFn: QueryFn, sink: LineSink) {
+export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: MakeReadFile = readFileUnderCwd) {
   // Each session's in-flight turn: the AbortController (so `cancel` aborts it)
-  // and the question controller (so an `answer` resolves a held question and a
-  // `cancel` tears a pending question down too).
-  const inFlight = new Map<string, { controller: AbortController; questions: QuestionController }>();
+  // and the plan policy (so an `answer`/`proposal_decision` resolves a held call
+  // and a `cancel` tears any pending hold down too).
+  const inFlight = new Map<string, { controller: AbortController; policy: PlanPolicy }>();
 
   function emitFor(id: string, session: string | null, message: Message): void {
     sink(encode(envelope(id, session, message)));
@@ -60,22 +79,27 @@ export function createHandler(queryFn: QueryFn, sink: LineSink) {
     if (env.type === "chat") {
       const controller = new AbortController();
       const emit = (message: Message) => emitFor(env.id, session, message);
-      // A question is emitted on this turn's id/session; the host sends the
-      // answer back on the same id (R9).
-      const questions = createQuestionController(emit);
-      if (session) inFlight.set(session, { controller, questions });
-      void runPlanTurn(queryFn, env.payload, emit, controller, questions.canUseTool).finally(() => {
+      // Questions and spec proposals are emitted on this turn's id/session; the
+      // host replies (answer / proposal_decision) on the same id (R4/R9).
+      const policy = createPlanPolicy(emit, makeReadFile(env.payload.cwd));
+      if (session) inFlight.set(session, { controller, policy });
+      void runPlanTurn(queryFn, env.payload, emit, controller, policy.canUseTool).finally(() => {
         if (session && inFlight.get(session)?.controller === controller) inFlight.delete(session);
       });
     } else if (env.type === "answer") {
       // Deliver the answer to the turn's held `AskUserQuestion` call. The wire
       // type marks values optional (ts-rs); the host always sends strings.
       const answers = env.payload.answers as Record<string, string>;
-      if (session) inFlight.get(session)?.questions.provideAnswer(answers);
+      if (session) inFlight.get(session)?.policy.questions.provideAnswer(answers);
+    } else if (env.type === "proposal_decision") {
+      // Accept/reject the turn's held spec `Edit`/`Write` (R4).
+      const { accept, message } = env.payload;
+      if (session) inFlight.get(session)?.policy.proposals.decide(accept, message);
     } else if (env.type === "cancel") {
       const turn = session ? inFlight.get(session) : undefined;
-      // Abort the turn and release any question waiting for an answer.
-      turn?.questions.abort();
+      // Abort the turn and release any held question/proposal.
+      turn?.policy.questions.abort();
+      turn?.policy.proposals.abort();
       turn?.controller.abort();
     }
     return env;

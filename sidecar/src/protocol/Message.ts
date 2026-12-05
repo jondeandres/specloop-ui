@@ -4,8 +4,10 @@ import type { ChatDeltaPayload } from "./ChatDeltaPayload";
 import type { ChatDonePayload } from "./ChatDonePayload";
 import type { ChatPayload } from "./ChatPayload";
 import type { ErrorPayload } from "./ErrorPayload";
+import type { ProposalDecisionPayload } from "./ProposalDecisionPayload";
 import type { QuestionPayload } from "./QuestionPayload";
 import type { ReadyPayload } from "./ReadyPayload";
+import type { SpecProposalPayload } from "./SpecProposalPayload";
 
 /**
  * Every protocol message, tagged by `type` with its `payload`. Host→sidecar
@@ -13,4 +15,4 @@ import type { ReadyPayload } from "./ReadyPayload";
  * `ChatDone`, `Question`, `Error`) share one enum; the tag disambiguates
  * direction. Later tasks add `spec_proposal`, `run_*`, … here.
  */
-export type Message = { "type": "ready", "payload": ReadyPayload } | { "type": "chat", "payload": ChatPayload } | { "type": "cancel" } | { "type": "chat_delta", "payload": ChatDeltaPayload } | { "type": "chat_done", "payload": ChatDonePayload } | { "type": "question", "payload": QuestionPayload } | { "type": "answer", "payload": AnswerPayload } | { "type": "error", "payload": ErrorPayload };
+export type Message = { "type": "ready", "payload": ReadyPayload } | { "type": "chat", "payload": ChatPayload } | { "type": "cancel" } | { "type": "chat_delta", "payload": ChatDeltaPayload } | { "type": "chat_done", "payload": ChatDonePayload } | { "type": "question", "payload": QuestionPayload } | { "type": "answer", "payload": AnswerPayload } | { "type": "spec_proposal", "payload": SpecProposalPayload } | { "type": "proposal_decision", "payload": ProposalDecisionPayload } | { "type": "error", "payload": ErrorPayload };

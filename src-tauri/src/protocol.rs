@@ -103,6 +103,16 @@ pub enum Message {
     /// Host→sidecar: the user's answer to the pending question (R9). The sidecar
     /// returns it to the SDK as the tool's `updatedInput` so the agent continues.
     Answer(AnswerPayload),
+    /// Sidecar→host: the agent proposes a change to `docs/spec.md` (R4, ADR-003).
+    /// The sidecar's `canUseTool` policy holds the `Edit`/`Write` on the spec,
+    /// computes the resulting file, emits this with the current and proposed text,
+    /// and waits for the host's matching [`Message::ProposalDecision`] (correlated
+    /// by envelope `id`). The host shows a diff with Accept / Reject.
+    SpecProposal(SpecProposalPayload),
+    /// Host→sidecar: the user accepted or rejected the pending spec proposal (R4).
+    /// Accept lets the edit through (`allow`) so the spec-edit skill logs `C00N`
+    /// and commits; Reject denies it with a message the agent receives.
+    ProposalDecision(ProposalDecisionPayload),
     /// Sidecar→host: an error. With a `session` it is scoped to that session;
     /// without one it is a connection-level failure (e.g. the supervisor could
     /// not start the sidecar — a missing `node`).
@@ -201,6 +211,31 @@ pub struct AnswerPayload {
     pub answers: HashMap<String, String>,
 }
 
+/// Payload of [`Message::SpecProposal`]: the agent's proposed spec edit (R4).
+/// The host renders a unified diff of `before` → `after` with Accept / Reject.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct SpecProposalPayload {
+    /// The file being edited, relative to the workspace (always `docs/spec.md`).
+    pub path: String,
+    /// The current file contents (empty for a `Write` that creates the file).
+    pub before: String,
+    /// The file contents after applying the proposed edit.
+    pub after: String,
+}
+
+/// Payload of [`Message::ProposalDecision`]: accept or reject the pending spec
+/// proposal (R4). On reject, `message` is the reason handed back to the agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct ProposalDecisionPayload {
+    /// `true` = accept (allow the edit); `false` = reject (deny it).
+    pub accept: bool,
+    /// The rejection reason the agent receives; empty on accept.
+    #[serde(default)]
+    pub message: String,
+}
+
 /// Payload of [`Message::Error`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../sidecar/src/protocol/")]
@@ -285,6 +320,44 @@ mod tests {
         assert_eq!(value["payload"]["questions"][0]["question"], "Which database?");
         assert_eq!(value["payload"]["questions"][0]["multi_select"], false);
         assert_eq!(value["payload"]["questions"][0]["options"][0]["label"], "SQLite");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_spec_proposal_envelope() {
+        let env = Envelope::new(
+            "p-1",
+            Some("plan".to_string()),
+            Message::SpecProposal(SpecProposalPayload {
+                path: "docs/spec.md".to_string(),
+                before: "old line\n".to_string(),
+                after: "new line\n".to_string(),
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "spec_proposal");
+        assert_eq!(value["payload"]["path"], "docs/spec.md");
+        assert_eq!(value["payload"]["before"], "old line\n");
+        assert_eq!(value["payload"]["after"], "new line\n");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_proposal_decision_envelope() {
+        let env = Envelope::new(
+            "p-1",
+            Some("plan".to_string()),
+            Message::ProposalDecision(ProposalDecisionPayload {
+                accept: false,
+                message: "The user rejected this spec edit.".to_string(),
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "proposal_decision");
+        assert_eq!(value["payload"]["accept"], false);
+        assert_eq!(value["payload"]["message"], "The user rejected this spec edit.");
         assert_eq!(Envelope::from_line(&line).unwrap(), env);
     }
 

@@ -4,8 +4,10 @@ import type { ChatDeltaPayload } from "./ChatDeltaPayload";
 import type { ChatDonePayload } from "./ChatDonePayload";
 import type { ChatPayload } from "./ChatPayload";
 import type { ErrorPayload } from "./ErrorPayload";
+import type { ProposalDecisionPayload } from "./ProposalDecisionPayload";
 import type { QuestionPayload } from "./QuestionPayload";
 import type { ReadyPayload } from "./ReadyPayload";
+import type { SpecProposalPayload } from "./SpecProposalPayload";
 
 /**
  * One line on the wire: a versioned, correlatable, session-scoped [`Message`].
@@ -26,4 +28,4 @@ id: string,
  * The agent session this message belongs to; absent for connection-level
  * messages (`ready`, a fatal `error` with no session).
  */
-session: string | null, } & ({ "type": "ready", "payload": ReadyPayload } | { "type": "chat", "payload": ChatPayload } | { "type": "cancel" } | { "type": "chat_delta", "payload": ChatDeltaPayload } | { "type": "chat_done", "payload": ChatDonePayload } | { "type": "question", "payload": QuestionPayload } | { "type": "answer", "payload": AnswerPayload } | { "type": "error", "payload": ErrorPayload });
+session: string | null, } & ({ "type": "ready", "payload": ReadyPayload } | { "type": "chat", "payload": ChatPayload } | { "type": "cancel" } | { "type": "chat_delta", "payload": ChatDeltaPayload } | { "type": "chat_done", "payload": ChatDonePayload } | { "type": "question", "payload": QuestionPayload } | { "type": "answer", "payload": AnswerPayload } | { "type": "spec_proposal", "payload": SpecProposalPayload } | { "type": "proposal_decision", "payload": ProposalDecisionPayload } | { "type": "error", "payload": ErrorPayload });

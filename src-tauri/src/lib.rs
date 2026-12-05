@@ -17,7 +17,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use chat::ChatRole;
-use protocol::{AnswerPayload, ChatPayload, Envelope, Message};
+use protocol::{AnswerPayload, ChatPayload, Envelope, Message, ProposalDecisionPayload};
 use registry::{ProjectEntry, Store};
 use supervisor::{SpawnConfig, Supervisor, SupervisorEvent};
 use theme::{Theme, THEME_SETTING};
@@ -43,6 +43,10 @@ const PLAN_CHAT_ERROR: &str = "plan-chat-error";
 /// `AskUserQuestion` and the turn is waiting for the user's answer. Carries the
 /// correlation `id` so the frontend sends the answer back on the same turn.
 const PLAN_CHAT_QUESTION: &str = "plan-chat-question";
+/// Plan-chat event for a proposed spec edit (R4, ADR-003): the agent called
+/// `Edit`/`Write` on `docs/spec.md` and the turn is waiting for Accept/Reject.
+/// Carries the correlation `id` so the frontend decides on the same turn.
+const PLAN_CHAT_PROPOSAL: &str = "plan-chat-proposal";
 
 /// Env override for the sidecar entry script, so the smoke test (and a future
 /// bundled layout) can point at it explicitly. Defaults to the built
@@ -73,6 +77,18 @@ struct PlanChatQuestion {
     project: String,
     id: String,
     questions: Vec<protocol::QuestionItem>,
+}
+
+/// Payload of a `plan-chat-proposal` event (R4): the agent proposes a spec edit.
+/// `id` is the turn's correlation id — the frontend passes it to
+/// `decide_plan_proposal` to accept or reject. `before`/`after` drive the diff.
+#[derive(Clone, Serialize)]
+struct PlanChatProposal {
+    project: String,
+    id: String,
+    path: String,
+    before: String,
+    after: String,
 }
 
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
@@ -307,6 +323,7 @@ enum FrontendEvent {
     Delta(PlanChatDelta),
     Done(PlanChatEnd),
     Question(PlanChatQuestion),
+    Proposal(PlanChatProposal),
     Error(PlanChatEnd),
 }
 
@@ -348,6 +365,13 @@ fn apply_sidecar_message(
             id,
             questions: p.questions,
         })),
+        Message::SpecProposal(p) => Some(FrontendEvent::Proposal(PlanChatProposal {
+            project,
+            id,
+            path: p.path,
+            before: p.before,
+            after: p.after,
+        })),
         Message::Error(p) => {
             pending.lock().map(|mut m| m.remove(&project)).ok();
             Some(FrontendEvent::Error(PlanChatEnd {
@@ -356,7 +380,11 @@ fn apply_sidecar_message(
             }))
         }
         // Host→sidecar messages never arrive here; `ready` needs no action.
-        Message::Ready(_) | Message::Chat(_) | Message::Cancel | Message::Answer(_) => None,
+        Message::Ready(_)
+        | Message::Chat(_)
+        | Message::Cancel
+        | Message::Answer(_)
+        | Message::ProposalDecision(_) => None,
     }
 }
 
@@ -382,6 +410,9 @@ fn on_sidecar_event(
         }
         Some(FrontendEvent::Question(p)) => {
             let _ = app.emit(PLAN_CHAT_QUESTION, p);
+        }
+        Some(FrontendEvent::Proposal(p)) => {
+            let _ = app.emit(PLAN_CHAT_PROPOSAL, p);
         }
         Some(FrontendEvent::Error(p)) => {
             let _ = app.emit(PLAN_CHAT_ERROR, p);
@@ -479,6 +510,33 @@ fn answer_plan_chat(
 ) -> Result<(), String> {
     let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
     let env = Envelope::new(id, Some(project), Message::Answer(AnswerPayload { answers }));
+    guard
+        .as_ref()
+        .ok_or("the agent sidecar is not running")?
+        .send(&env)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Accept or reject the agent's pending spec proposal (R4, ADR-003). `id` is the
+/// proposal turn's correlation id (from the `plan-chat-proposal` event) so the
+/// decision reaches the held `Edit`/`Write` call; `accept` lets the edit through
+/// (the spec-edit skill then logs `C00N` and commits), `message` is the reason
+/// the agent receives on reject. The turn then continues streaming.
+#[tauri::command]
+fn decide_plan_proposal(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    id: String,
+    accept: bool,
+    message: String,
+) -> Result<(), String> {
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    let env = Envelope::new(
+        id,
+        Some(project),
+        Message::ProposalDecision(ProposalDecisionPayload { accept, message }),
+    );
     guard
         .as_ref()
         .ok_or("the agent sidecar is not running")?
@@ -624,6 +682,7 @@ pub fn run() {
             send_plan_chat,
             cancel_plan_chat,
             answer_plan_chat,
+            decide_plan_proposal,
             list_comments,
             add_comment,
             update_comment,

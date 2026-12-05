@@ -109,6 +109,67 @@ describe("sidecar handler", () => {
     expect(out.some((e) => e.type === "chat_done")).toBe(true);
   });
 
+  test("routes a spec proposal out and the host's accept back into the turn", async () => {
+    // A query that, mid-turn, calls canUseTool for an Edit on the spec and
+    // streams whether it was allowed, then finishes.
+    const query: QueryFn = async function* (params) {
+      const canUseTool = (params.options as { canUseTool?: (t: string, i: Record<string, unknown>) => Promise<{ behavior: string; message?: string }> }).canUseTool!;
+      const result = await canUseTool("Edit", {
+        file_path: "docs/spec.md",
+        old_string: "old",
+        new_string: "new",
+      });
+      const text = result.behavior === "allow" ? "allowed" : `denied: ${result.message}`;
+      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text } } };
+      yield { type: "result", subtype: "success", session_id: "s1" };
+    };
+
+    const out: Envelope[] = [];
+    // Inject a reader so the diff's `before` does not depend on disk.
+    const { handleLine } = createHandler(query, (line) => out.push(decode(line)), () => () => "old spec");
+
+    handleLine(encode(envelope("turn-4", "plan", { type: "chat", payload: { text: "edit it", cwd: "/ws", claude_path: "/c", resume: null } })));
+    await flush();
+
+    // The proposal is emitted on the turn's id/session, carrying before/after.
+    const proposal = out.find((e) => e.type === "spec_proposal");
+    expect(proposal).toBeDefined();
+    expect(proposal!.id).toBe("turn-4");
+    expect(proposal!.session).toBe("plan");
+    expect((proposal as any).payload).toMatchObject({ path: "docs/spec.md", before: "old spec" });
+
+    // The host accepts on the same id; the edit is allowed and the turn finishes.
+    handleLine(encode(envelope("turn-4", "plan", { type: "proposal_decision", payload: { accept: true, message: "" } })));
+    await flush();
+
+    const deltas = out.filter((e) => e.type === "chat_delta").map((e) => (e as any).payload.text);
+    expect(deltas).toEqual(["allowed"]);
+    expect(out.some((e) => e.type === "chat_done")).toBe(true);
+  });
+
+  test("a rejected spec proposal denies the edit with the host's message", async () => {
+    const query: QueryFn = async function* (params) {
+      const canUseTool = (params.options as { canUseTool?: (t: string, i: Record<string, unknown>) => Promise<{ behavior: string; message?: string }> }).canUseTool!;
+      const result = await canUseTool("Write", { file_path: "/ws/docs/spec.md", content: "whole new spec" });
+      const text = result.behavior === "allow" ? "allowed" : `denied: ${result.message}`;
+      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text } } };
+      yield { type: "result", subtype: "success", session_id: "s1" };
+    };
+
+    const out: Envelope[] = [];
+    const { handleLine } = createHandler(query, (line) => out.push(decode(line)), () => () => "old spec");
+
+    handleLine(encode(envelope("turn-5", "plan", { type: "chat", payload: { text: "rewrite", cwd: "/ws", claude_path: "/c", resume: null } })));
+    await flush();
+    expect(out.find((e) => e.type === "spec_proposal")).toBeDefined();
+
+    handleLine(encode(envelope("turn-5", "plan", { type: "proposal_decision", payload: { accept: false, message: "The user rejected this spec edit." } })));
+    await flush();
+
+    const deltas = out.filter((e) => e.type === "chat_delta").map((e) => (e as any).payload.text);
+    expect(deltas).toEqual(["denied: The user rejected this spec edit."]);
+  });
+
   test("drops an unparseable line without throwing", () => {
     const { handleLine } = createHandler(fakeQuery(streamed), () => {});
     expect(() => handleLine("not json")).not.toThrow();
