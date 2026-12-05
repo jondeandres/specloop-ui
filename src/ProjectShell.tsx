@@ -36,6 +36,9 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
   const [planTab, setPlanTab] = useState<PlanTabId>("chat");
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A comments → chat message (R3): set when the user sends from the Spec tab,
+  // handed to PlanChat to post once on the Chat tab, then cleared.
+  const [pendingChat, setPendingChat] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +115,13 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
 
   function renderPlanTab() {
     if (planTab === "chat") {
-      return <PlanChat project={project.path} />;
+      return (
+        <PlanChat
+          project={project.path}
+          pendingSend={pendingChat}
+          onPendingSent={() => setPendingChat(null)}
+        />
+      );
     }
     if (planTab === "spec") {
       // R3: the spec is part of the workspace read refetched on workspace-changed,
@@ -133,6 +142,12 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
           project={project.path}
           specMarkdown={workspace.spec_markdown}
           onGoToChat={() => setPlanTab("chat")}
+          onSendToChat={(message) => {
+            // Switch to Chat first so PlanChat is mounted and subscribed before
+            // it posts the turn, then hand it the message to send.
+            setPlanTab("chat");
+            setPendingChat(message);
+          }}
         />
       );
     }

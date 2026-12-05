@@ -16,7 +16,16 @@ import AgentQuestion from "./components/AgentQuestion";
  * Only user and assistant messages are shown (the `chat_delta` stream); tool use
  * is not surfaced. The streaming reply ends with a caret until the turn finishes.
  */
-export default function PlanChat({ project }: { project: string }) {
+export default function PlanChat({
+  project,
+  pendingSend = null,
+  onPendingSent,
+}: {
+  project: string;
+  /** A message to post once on mount (comments → chat, R3); null = none. */
+  pendingSend?: string | null;
+  onPendingSent?: () => void;
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // The assistant text streaming in for the current turn (null = no turn running).
   const [streaming, setStreaming] = useState<string | null>(null);
@@ -86,6 +95,17 @@ export default function PlanChat({ project }: { project: string }) {
     };
   }, [project]);
 
+  // Post a comments → chat message (R3) once it is handed in and no turn is
+  // running, then tell the parent it was sent so it clears the pending message.
+  useEffect(() => {
+    if (!pendingSend || busy) return;
+    sendText(pendingSend);
+    onPendingSent?.();
+    // sendText/onPendingSent are stable for this render; only re-run when a new
+    // pending message arrives or the chat becomes idle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSend, busy]);
+
   // Elapsed-time ticker while a turn runs.
   useEffect(() => {
     if (!busy) return;
@@ -100,11 +120,8 @@ export default function PlanChat({ project }: { project: string }) {
     msgsEndRef.current?.scrollIntoView({ block: "end" });
   }, [messages, streaming]);
 
-  function send() {
-    const text = draft.trim();
-    if (text.length === 0 || busy) return;
+  function sendText(text: string) {
     setError(null);
-    setDraft("");
     streamingRef.current = "";
     setStreaming("");
     setBusy(true);
@@ -118,6 +135,13 @@ export default function PlanChat({ project }: { project: string }) {
         setBusy(false);
         setError(String(e));
       });
+  }
+
+  function send() {
+    const text = draft.trim();
+    if (text.length === 0 || busy) return;
+    setDraft("");
+    sendText(text);
   }
 
   function cancel() {

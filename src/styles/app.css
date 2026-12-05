@@ -397,6 +397,48 @@ body {
   position: absolute;
 }
 
+/* S3 send-comments tray: a floating bar over the doc column that counts the open
+   comments and sends them (all or a chosen subset) to the Plan chat. Token-only. */
+.tray {
+  position: absolute;
+  left: var(--sp-4);
+  right: calc(var(--sidepanel-w) + var(--sp-4));
+  bottom: var(--sp-3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  padding: var(--sp-2) 10px;
+  z-index: 4;
+}
+.tray p {
+  margin: 0;
+  flex: 1;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.tray-count {
+  border-radius: var(--r-sm);
+  padding: 2px 7px;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  background: var(--st-waiting-bg);
+  color: var(--st-waiting);
+}
+.cm-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
 /* S3 (and S2) empty state: a centred invitation into the chat. */
 .empty {
   display: grid;

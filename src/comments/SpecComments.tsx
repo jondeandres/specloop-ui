@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { MessageSquare, Pencil, Trash2 } from "lucide-react";
+import { MessageSquare, Pencil, Send, Trash2 } from "lucide-react";
 
 import {
   addComment as addCommentIpc,
@@ -11,6 +11,7 @@ import {
 } from "../ipc/client";
 import type { Comment } from "../ipc/types/Comment";
 import { anchorFromSelection, resolveAnchor, type Span } from "./anchor";
+import { formatCommentsMessage } from "./format";
 import { decorate, docText, selectionOffsets } from "./highlight";
 
 /**
@@ -29,15 +30,21 @@ import { decorate, docText, selectionOffsets } from "./highlight";
 export default function SpecComments({
   project,
   specMarkdown,
+  onSendToChat,
 }: {
   project: string;
   specMarkdown: string;
+  /** Post one chat message (the formatted comments) and switch to the Chat tab. */
+  onSendToChat: (message: string) => void;
 }) {
   const articleRef = useRef<HTMLElement>(null);
   const [comments, setComments] = useState<Comment[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [popover, setPopover] = useState<{ x: number; y: number } | null>(null);
+  // "Choose…" mode (prototype S3 tray): per-card checkboxes to send a subset.
+  // null = not choosing; a Set of ids otherwise (every card starts selected).
+  const [choosing, setChoosing] = useState<Set<number> | null>(null);
   // The article's current plain text, captured after render (and after the spec
   // markdown changes) so re-anchoring is derived from state — not a ref read
   // during render — and the margin's detached status stays correct.
@@ -156,6 +163,26 @@ export default function SpecComments({
     reload();
   }
 
+  // Send comments to the Plan chat as one message (R3). `ids` null = send all
+  // open comments; otherwise the chosen subset, in the margin's display order.
+  function send(ids: Set<number> | null) {
+    const chosen = ordered
+      .map((r) => r.comment)
+      .filter((c) => ids === null || ids.has(c.id));
+    if (chosen.length === 0) return;
+    onSendToChat(formatCommentsMessage(chosen));
+    setChoosing(null);
+  }
+
+  function toggleChosen(id: number) {
+    setChoosing((prev) => {
+      const next = new Set(prev ?? []);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   // Detached comments float to the top of the margin (prototype S3); the rest
   // keep their stored (creation) order.
   const ordered = [...resolved].sort((a, b) => {
@@ -198,6 +225,8 @@ export default function SpecComments({
             detached={span === null}
             active={comment.id === activeId}
             editing={editing === comment.id}
+            chosen={choosing === null ? null : choosing.has(comment.id)}
+            onToggleChosen={() => toggleChosen(comment.id)}
             onFocus={() => setActiveId(comment.id)}
             onEdit={() => {
               setActiveId(comment.id);
@@ -208,6 +237,59 @@ export default function SpecComments({
           />
         ))}
       </aside>
+
+      {comments.length > 0 ? (
+        <div className="tray" data-testid="send-comments">
+          {choosing === null ? (
+            <>
+              <span className="tray-count">
+                {comments.length} open {comments.length === 1 ? "comment" : "comments"}
+              </span>
+              <p>Send comments to the agent with their quoted text and section.</p>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                data-testid="send-choose"
+                onClick={() => setChoosing(new Set(comments.map((c) => c.id)))}
+              >
+                Choose…
+              </button>
+              <button
+                type="button"
+                className="btn btn-pri"
+                data-testid="send-all"
+                onClick={() => send(null)}
+              >
+                <Send size={14} aria-hidden="true" />
+                Send all to chat
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="tray-count">{choosing.size} selected</span>
+              <p>Tick the comments to send, then Send selected.</p>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                data-testid="send-cancel"
+                onClick={() => setChoosing(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-pri"
+                data-testid="send-selected"
+                disabled={choosing.size === 0}
+                onClick={() => send(choosing)}
+              >
+                <Send size={14} aria-hidden="true" />
+                Send selected
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -222,6 +304,8 @@ function CommentCard({
   detached,
   active,
   editing,
+  chosen,
+  onToggleChosen,
   onFocus,
   onEdit,
   onSave,
@@ -231,6 +315,9 @@ function CommentCard({
   detached: boolean;
   active: boolean;
   editing: boolean;
+  /** null = not in "Choose…" mode; true/false = ticked for a subset send. */
+  chosen: boolean | null;
+  onToggleChosen: () => void;
   onFocus: () => void;
   onEdit: () => void;
   onSave: (body: string) => void;
@@ -249,6 +336,17 @@ function CommentCard({
       data-detached={detached ? "true" : "false"}
       onClick={onFocus}
     >
+      {chosen !== null ? (
+        <label className="cm-pick" onClick={(e) => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            data-testid="comment-pick"
+            checked={chosen}
+            onChange={onToggleChosen}
+          />
+          Send this comment
+        </label>
+      ) : null}
       <q>{comment.quote}</q>
       {detached ? (
         <div className="pill b-waiting det-pill" data-testid="detached-pill">

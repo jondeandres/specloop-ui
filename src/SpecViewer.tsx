@@ -17,10 +17,13 @@ export default function SpecViewer({
   project,
   specMarkdown,
   onGoToChat,
+  onSendToChat,
 }: {
   project: string;
   specMarkdown: string | null;
   onGoToChat: () => void;
+  /** Post the formatted comments as one chat message and switch to Chat (R3). */
+  onSendToChat: (message: string) => void;
 }) {
   if (!specMarkdown) {
     return (
@@ -43,5 +46,7 @@ export default function SpecViewer({
     );
   }
 
-  return <SpecComments project={project} specMarkdown={specMarkdown} />;
+  return (
+    <SpecComments project={project} specMarkdown={specMarkdown} onSendToChat={onSendToChat} />
+  );
 }
