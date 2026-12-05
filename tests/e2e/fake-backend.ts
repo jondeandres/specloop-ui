@@ -6,42 +6,168 @@
 // `handleCommand` as they add commands; the contract test (tests/contract) checks
 // its responses against the IPC types generated from Rust.
 //
-// It is a stub in task 002: it only knows the fixture workspaces and a health check.
+// Task 004 adds the project registry (list/open/remove) and intercepts the
+// dialog plugin's folder picker so the "Open project" flow is drivable end to end.
 
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
+import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
+import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
+import { FIXTURE_WORKSPACES, fixturePath, type FixtureWorkspace } from "./fixture-paths";
 
-/** The fixture workspaces every layer shares, keyed by name. */
-export const FIXTURE_WORKSPACES = [
-  "empty",
-  "spec-only",
-  "in-progress",
-  "blocked",
-  "done",
-] as const;
-
-export type FixtureWorkspace = (typeof FIXTURE_WORKSPACES)[number];
+export { FIXTURE_WORKSPACES, fixturePath, NON_WORKSPACE_PATH } from "./fixture-paths";
+export type { FixtureWorkspace } from "./fixture-paths";
 
 /**
- * Pure command router. Returns the value `invoke(cmd, args)` resolves to, or
- * throws for an unknown command (which surfaces as a rejected promise).
+ * Screaming-snake label for a loop signal — mirrors `signal_label` in the Rust
+ * registry so the status line matches byte-for-byte.
  */
-export function handleCommand(cmd: string, _args?: Record<string, unknown>): unknown {
+function signalLabel(signal: LoopSignal): string {
+  return signal === "OTHER" ? "UNKNOWN" : signal;
+}
+
+/**
+ * Build a `ProjectEntry` for a known fixture path, mirroring the Rust registry's
+ * `entry_for`/`status_for`: status comes from the workspace summary.
+ */
+function entryFor(path: string, name: string): ProjectEntry {
+  const fixture = pathToFixture(path);
+  const ws = fixture ? FIXTURE_WORKSPACE_DATA[fixture] : undefined;
+  if (!ws || !ws.is_workspace) {
+    return { path, name, done: 0, total: 0, loop_signal: null, status_line: "could not read folder" };
+  }
+  const { done, total, last_signal } = ws.summary;
+  const status_line =
+    last_signal != null ? `${done}/${total} done · ${signalLabel(last_signal)}` : `${done}/${total} done`;
+  return { path, name, done, total, loop_signal: last_signal, status_line };
+}
+
+/** Reverse of `fixturePath`: the fixture a synthetic path points at, or null. */
+function pathToFixture(path: string): FixtureWorkspace | null {
+  const match = FIXTURE_WORKSPACES.find((name) => fixturePath(name) === path);
+  return match ?? null;
+}
+
+/** Whether a folder path is a recognised Specloop workspace fixture. */
+function isWorkspace(path: string): boolean {
+  const fixture = pathToFixture(path);
+  return fixture != null && FIXTURE_WORKSPACE_DATA[fixture].is_workspace;
+}
+
+// --- Mutable fake state -----------------------------------------------------
+// The registry is in memory and survives across `invoke` calls within a page
+// session, so a reload re-lists what was opened (the real store persists in
+// SQLite; here the module-level map stands in for it). `resetFakeBackend`
+// clears it between tests, and `setNextFolderPick` chooses what the dialog
+// returns for the next "Open project" click.
+
+type Row = { path: string; name: string; order: number };
+
+// The registry is persisted in `localStorage` when available (browser/e2e) so it
+// survives a page reload — the UI-layer stand-in for the real SQLite store
+// surviving a restart. In Node (unit/contract tests) it falls back to a plain
+// in-memory array.
+const STORE_KEY = "specloop-fake-registry";
+
+function hasLocalStorage(): boolean {
+  try {
+    return typeof globalThis.localStorage !== "undefined" && globalThis.localStorage !== null;
+  } catch {
+    return false;
+  }
+}
+
+function loadRegistry(): Row[] {
+  if (!hasLocalStorage()) return memRegistry;
+  const raw = globalThis.localStorage.getItem(STORE_KEY);
+  return raw ? (JSON.parse(raw) as Row[]) : [];
+}
+
+function saveRegistry(rows: Row[]): void {
+  memRegistry = rows;
+  if (hasLocalStorage()) {
+    globalThis.localStorage.setItem(STORE_KEY, JSON.stringify(rows));
+  }
+}
+
+let memRegistry: Row[] = [];
+let addSeq = 0;
+let nextFolderPick: string | null = null;
+
+/**
+ * Pure-ish command router. Registry commands read/write the module-level state
+ * above; the fixture commands (`ping`, `list_fixture_workspaces`,
+ * `read_workspace`) are pure. Returns the value `invoke(cmd, args)` resolves to,
+ * or throws for an unknown command / rejected case (surfaces as a rejected
+ * promise, exactly as the real backend's `Err(String)` does).
+ */
+export function handleCommand(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
     case "ping":
       return "pong";
     case "list_fixture_workspaces":
       return [...FIXTURE_WORKSPACES];
     case "read_workspace": {
-      const name = _args?.workspace as FixtureWorkspace | undefined;
+      const name = args?.workspace as FixtureWorkspace | undefined;
       if (name && name in FIXTURE_WORKSPACE_DATA) {
         return FIXTURE_WORKSPACE_DATA[name];
       }
       throw new Error(`fake-backend: unknown fixture workspace "${String(name)}"`);
     }
+
+    // Registry (task 004).
+    case "list_projects":
+      return loadRegistry()
+        .slice()
+        .sort((a, b) => a.order - b.order)
+        .map((r) => entryFor(r.path, r.name));
+    case "open_project": {
+      const path = String(args?.path ?? "");
+      const name = String(args?.name ?? "");
+      if (!isWorkspace(path)) {
+        throw new Error(
+          `"${path}" is not a Specloop workspace: it has no docs/ or tasks/ folder`,
+        );
+      }
+      const rows = loadRegistry();
+      const existing = rows.find((r) => r.path === path);
+      if (existing) {
+        existing.name = name;
+      } else {
+        const order = rows.reduce((max, r) => Math.max(max, r.order + 1), addSeq++);
+        rows.push({ path, name, order });
+      }
+      saveRegistry(rows);
+      return entryFor(path, name);
+    }
+    case "remove_project": {
+      const path = String(args?.path ?? "");
+      const rows = loadRegistry();
+      const kept = rows.filter((r) => r.path !== path);
+      saveRegistry(kept);
+      return kept.length < rows.length;
+    }
+
+    // Dialog plugin: the folder picker. The e2e seeds the pick via
+    // `setNextFolderPick`; `null` means the user cancelled.
+    case "plugin:dialog|open":
+      return nextFolderPick;
+
     default:
       throw new Error(`fake-backend: no handler for command "${cmd}"`);
   }
+}
+
+/** Seed the folder the next "Open project" dialog returns (`null` = cancel). */
+export function setNextFolderPick(path: string | null): void {
+  nextFolderPick = path;
+}
+
+/** Clear the registry (memory + localStorage) and dialog pick (between tests). */
+export function resetFakeBackend(): void {
+  addSeq = 0;
+  nextFolderPick = null;
+  saveRegistry([]);
 }
 
 /** Install the fake backend on `window` so Tauri's `invoke` resolves through it. */

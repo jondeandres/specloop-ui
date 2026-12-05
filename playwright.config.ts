@@ -18,7 +18,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm build && pnpm preview --port 4173 --strictPort",
+    // VITE_E2E=1 makes the bundle install the fake Tauri backend (src/main.tsx).
+    command: "VITE_E2E=1 pnpm build && pnpm preview --port 4173 --strictPort",
     url: "http://localhost:4173",
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
