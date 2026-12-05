@@ -1,21 +1,31 @@
 pub mod init;
 pub mod registry;
+pub mod watcher;
 pub mod workspace;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use registry::{ProjectEntry, Store};
+use watcher::WorkspaceWatcher;
 
 /// App data dir filename for the SQLite store (ADR-005).
 const DB_FILENAME: &str = "app.db";
 
+/// Event the backend emits when a watched workspace changes on disk (R11). The
+/// frontend listens for this and refetches the affected views. The payload is
+/// the workspace path so a listener can match its own project.
+const WORKSPACE_CHANGED: &str = "workspace-changed";
+
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
-/// registry commands are short, serial operations.
+/// registry commands are short, serial operations. `watchers` keeps one live FS
+/// watcher per watched workspace path; dropping an entry releases its watch.
 struct AppState {
     store: Mutex<Store>,
+    watchers: Mutex<HashMap<String, WorkspaceWatcher>>,
 }
 
 #[tauri::command]
@@ -71,6 +81,42 @@ fn read_workspace(path: String) -> Result<workspace::Workspace, String> {
     workspace::read_workspace(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
 
+/// Start watching the workspace at `path` for changes (R11). While watching, the
+/// backend emits a `workspace-changed` event (payload: the path) at most once per
+/// debounce window whenever `docs/`, `tasks/` or `files/.loop-signal` change, so
+/// the open views refetch without a reload. Calling it again for the same path
+/// replaces the existing watcher. Errors (e.g. the folder is not readable) surface
+/// as `Err(String)`.
+#[tauri::command]
+fn start_watching(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
+    let app = app.clone();
+    let event_path = path.clone();
+    let watcher = WorkspaceWatcher::start(std::path::Path::new(&path), move || {
+        // A watch change: tell the frontend which workspace moved.
+        let _ = app.emit(WORKSPACE_CHANGED, event_path.clone());
+    })
+    .map_err(|e| e.to_string())?;
+
+    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
+    // Replacing drops the previous watcher, releasing its watch.
+    watchers.insert(path, watcher);
+    Ok(())
+}
+
+/// Stop watching the workspace at `path` (R11): called when a project is closed
+/// or removed. Dropping the stored watcher releases the underlying FS watch. A
+/// no-op if the path was not being watched.
+#[tauri::command]
+fn stop_watching(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
+    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
+    watchers.remove(&path); // drop releases the watch
+    Ok(())
+}
+
 /// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
 /// is discovered. Falls back to an unlikely path if the home dir is unknown, so
 /// discovery simply finds nothing rather than panicking.
@@ -106,6 +152,7 @@ pub fn run() {
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             app.manage(AppState {
                 store: Mutex::new(store),
+                watchers: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -114,7 +161,9 @@ pub fn run() {
             open_project,
             remove_project,
             new_project,
-            read_workspace
+            read_workspace,
+            start_watching,
+            stop_watching
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

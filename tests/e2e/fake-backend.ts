@@ -10,9 +10,11 @@
 // dialog plugin's folder picker so the "Open project" flow is drivable end to end.
 
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 import type { LoopSignal } from "../../src/ipc/types/LoopSignal";
 import type { ProjectEntry } from "../../src/ipc/types/ProjectEntry";
+import type { Workspace } from "../../src/ipc/types/Workspace";
 import {
   EMPTY_FOLDER_PATH,
   FIXTURE_WORKSPACES,
@@ -111,6 +113,12 @@ let memRegistry: Row[] = [];
 let addSeq = 0;
 let nextFolderPick: string | null = null;
 
+// R11: per-path workspace overrides. When set, `read_workspace` returns the
+// override instead of the fixture snapshot — this is how an e2e simulates the
+// files changing on disk: push an override, then fire `workspace-changed` so the
+// open view refetches and sees the new data. Empty = serve the fixture snapshot.
+const workspaceOverrides = new Map<string, Workspace>();
+
 /**
  * Pure-ish command router. Registry commands read/write the module-level state
  * above; the fixture commands (`ping`, `list_fixture_workspaces`,
@@ -127,14 +135,24 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
     case "read_workspace": {
       // Mirrors the real Rust command (`read_workspace(path)` → `Workspace`):
       // resolve the folder path to its fixture snapshot, the same way the
-      // registry commands map a path to a fixture.
+      // registry commands map a path to a fixture. An override (set by an e2e
+      // simulating an on-disk change, R11) wins over the snapshot.
       const path = String(args?.path ?? "");
+      const override = workspaceOverrides.get(path);
+      if (override) return override;
       const fixture = pathToFixture(path);
       if (fixture) {
         return FIXTURE_WORKSPACE_DATA[fixture];
       }
       throw new Error(`fake-backend: no workspace fixture for path "${path}"`);
     }
+
+    // FS watcher (task 007). The real backend starts/stops a notify watcher and
+    // emits `workspace-changed`; here watching is a no-op and the e2e drives the
+    // event directly via `emitWorkspaceChanged`.
+    case "start_watching":
+    case "stop_watching":
+      return null;
 
     // Registry (task 004).
     case "list_projects":
@@ -202,16 +220,50 @@ export function setNextFolderPick(path: string | null): void {
   nextFolderPick = path;
 }
 
-/** Clear the registry (memory + localStorage) and dialog pick (between tests). */
+/**
+ * R11: override what `read_workspace(path)` returns, standing in for the files
+ * changing on disk. Pass the next `emitWorkspaceChanged(path)` to make an open
+ * view refetch and see it.
+ */
+export function setWorkspaceOverride(path: string, workspace: Workspace): void {
+  workspaceOverrides.set(path, workspace);
+}
+
+/**
+ * The fixture snapshot a synthetic path currently resolves to (ignoring any
+ * override). A spec reads it to build a mutated workspace for `setWorkspaceOverride`
+ * without importing the JSON snapshots (which the Playwright Node loader can't).
+ */
+export function getFixtureWorkspace(path: string): Workspace | null {
+  const fixture = pathToFixture(path);
+  return fixture ? FIXTURE_WORKSPACE_DATA[fixture] : null;
+}
+
+/**
+ * R11: fire a `workspace-changed` event for `path`, exactly as the real backend's
+ * FS watcher does. Requires `installFakeBackend()` (events are mocked there).
+ */
+export function emitWorkspaceChanged(path: string): Promise<void> {
+  return emit("workspace-changed", path);
+}
+
+/** Clear the registry (memory + localStorage), dialog pick and overrides. */
 export function resetFakeBackend(): void {
   addSeq = 0;
   nextFolderPick = null;
+  workspaceOverrides.clear();
   saveRegistry([]);
 }
 
-/** Install the fake backend on `window` so Tauri's `invoke` resolves through it. */
+/**
+ * Install the fake backend on `window` so Tauri's `invoke` resolves through it.
+ * `shouldMockEvents` makes `listen`/`emit` work in the browser so the FS-watcher
+ * `workspace-changed` flow (R11) is drivable end to end.
+ */
 export function installFakeBackend(): void {
-  mockIPC((cmd, args) => handleCommand(cmd, args as Record<string, unknown>));
+  mockIPC((cmd, args) => handleCommand(cmd, args as Record<string, unknown>), {
+    shouldMockEvents: true,
+  });
 }
 
 /** Tear the fake backend down. */

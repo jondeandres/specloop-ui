@@ -4,9 +4,13 @@
 // has to answer these command names.
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import type { ProjectEntry } from "./types/ProjectEntry";
 import type { Workspace } from "./types/Workspace";
+
+/** Event name the backend emits when a watched workspace changes on disk (R11). */
+export const WORKSPACE_CHANGED = "workspace-changed";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -42,4 +46,32 @@ export function newProject(path: string, name: string): Promise<ProjectEntry> {
  */
 export function readWorkspace(path: string): Promise<Workspace> {
   return invoke<Workspace>("read_workspace", { path });
+}
+
+/**
+ * Start watching a project's workspace for on-disk changes (R11). While watching,
+ * the backend emits `WORKSPACE_CHANGED` (payload: the path) when `docs/`, `tasks/`
+ * or `files/.loop-signal` change. Call `stopWatching` when the project closes.
+ */
+export function startWatching(path: string): Promise<void> {
+  return invoke<void>("start_watching", { path });
+}
+
+/** Stop watching a project's workspace and release the FS watch (R11). */
+export function stopWatching(path: string): Promise<void> {
+  return invoke<void>("stop_watching", { path });
+}
+
+/**
+ * Subscribe to `WORKSPACE_CHANGED` events for the given workspace `path`; `onChange`
+ * runs only for changes to that workspace. Returns a promise of an unlisten
+ * function to call on cleanup.
+ */
+export function onWorkspaceChanged(
+  path: string,
+  onChange: () => void,
+): Promise<() => void> {
+  return listen<string>(WORKSPACE_CHANGED, (event) => {
+    if (event.payload === path) onChange();
+  });
 }
