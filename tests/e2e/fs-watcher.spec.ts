@@ -38,8 +38,8 @@ async function openTasksRich(page: Page): Promise<string> {
   }, path);
 
   // Open now enters the project's shell directly (task 009).
-  await page.getByRole("button", { name: "Open project" }).click();
-  await page.getByRole("button", { name: "Tasks" }).click();
+  await page.getByRole("button", { name: "Open project" }).first().click();
+  await page.getByTestId("section-tab-tasks").click();
   return path;
 }
 

@@ -27,8 +27,8 @@ async function openTasksSection(page: Page, fixture: FixtureWorkspace): Promise<
   }, fixturePath(fixture));
 
   // Open now enters the project's shell directly (task 009).
-  await page.getByRole("button", { name: "Open project" }).click();
-  await page.getByRole("button", { name: "Tasks" }).click();
+  await page.getByRole("button", { name: "Open project" }).first().click();
+  await page.getByTestId("section-tab-tasks").click();
 }
 
 test.beforeEach(async ({ page }) => {
@@ -101,8 +101,8 @@ test("[T006] an unsynced spec-change shows a banner, synced does not", async ({ 
   await expect(banner).toContainText(/not yet reflected in the tasks/i);
   await expect(banner.getByRole("button", { name: "Sync tasks" })).toBeDisabled();
 
-  // done has every change synced → no banner. Return to the list first.
-  await page.getByRole("button", { name: "← Projects" }).click();
+  // done has every change synced → no banner. Return to the home first.
+  await page.getByRole("button", { name: "All projects" }).click();
   await openTasksSection(page, "done");
   await expect(page.getByText(/not yet reflected in the tasks/i)).toHaveCount(0);
 });

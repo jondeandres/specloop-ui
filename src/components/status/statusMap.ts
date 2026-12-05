@@ -18,7 +18,13 @@ export type StatusKey =
   | "obsolete";
 
 /** Project state shown as a rail dot (prototype `P[].st`). */
-export type ProjectState = "idle" | "running" | "waiting" | "blocked" | "done";
+export type ProjectState =
+  | "idle"
+  | "running"
+  | "waiting"
+  | "blocked"
+  | "done"
+  | "checkpoint";
 
 /**
  * The inner SVG (16×16 viewBox) for each status icon — identical to the
@@ -122,3 +128,33 @@ export function statusKeyForProjectState(state: ProjectState): StatusKey {
       return "todo";
   }
 }
+
+/**
+ * The project state shown on the home/rail from the data available now
+ * (task 013): a project's loop signal from `tasks/progress.yaml`. The `running`
+ * and `waiting` states need the live run state, which arrives with tasks 025 and
+ * 028; until then a project is idle, blocked, done or at a checkpoint.
+ */
+export function projectStateForSignal(signal: LoopSignal | null): ProjectState {
+  switch (signal) {
+    case "BLOCKED":
+      return "blocked";
+    case "DONE":
+      return "done";
+    case "CHECKPOINT":
+      return "checkpoint";
+    default:
+      // null / CONTINUE / NEEDS_HUMAN / OTHER — running and waiting come later.
+      return "idle";
+  }
+}
+
+/** The token colour for each project dot (prototype `.dot.*` rules). */
+export const PROJECT_DOT_COLOR: Record<ProjectState, string> = {
+  idle: "var(--st-todo)",
+  running: "var(--st-progress)",
+  waiting: "var(--st-waiting)",
+  blocked: "var(--st-blocked)",
+  done: "var(--st-done)",
+  checkpoint: "var(--st-checkpoint)",
+};

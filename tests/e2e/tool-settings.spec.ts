@@ -48,9 +48,9 @@ test("[T011] the settings panel shows the resolved node and claude paths", async
   await expect(page.getByTestId("resolved-node")).toHaveText("/home/u/.nvm/node/bin/node");
   await expect(page.getByTestId("resolved-claude")).toHaveText("/home/u/.nvm/node/bin/claude");
 
-  // Back returns to the project list.
-  await page.getByRole("button", { name: "← Projects" }).click();
-  await expect(page.getByRole("heading", { name: "Specloop UI" })).toBeVisible();
+  // The rail's "All projects" returns to the home screen.
+  await page.getByRole("button", { name: "All projects" }).click();
+  await expect(page.getByRole("heading", { name: /^projects$/i })).toBeVisible();
 });
 
 test("[T011] a missing tool shows a typed error naming the setting", async ({ page }) => {
@@ -78,7 +78,7 @@ test("[T011] setting an override resolves the previously-missing tool", async ({
 
   // Override claude's path and save.
   await page.getByLabel("claude path override").fill("/opt/claude");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save overrides" }).click();
 
   // The error is gone and both resolved paths show.
   await expect(page.getByRole("alert")).toHaveCount(0);

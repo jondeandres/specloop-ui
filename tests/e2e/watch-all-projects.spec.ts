@@ -35,15 +35,15 @@ async function waitForFakeBackend(page: Page): Promise<void> {
   );
 }
 
-/** Add a fixture project (which enters its shell), then go back to the list. */
+/** Add a fixture project (which enters its shell), then go back to the home. */
 async function addProject(page: Page, name: FixtureWorkspace): Promise<string> {
   const path = fixturePath(name);
   await page.evaluate((p) => {
     (window as unknown as { __fakeBackend: FakeControls }).__fakeBackend.setNextFolderPick(p);
   }, path);
-  await page.getByRole("button", { name: "Open project" }).click();
-  // Task 009 navigates into the shell on open; return to the list.
-  await page.getByRole("button", { name: "← Projects" }).click();
+  await page.getByRole("button", { name: "Open project" }).first().click();
+  // Task 009 navigates into the shell on open; the rail's All projects returns home.
+  await page.getByRole("button", { name: "All projects" }).click();
   return path;
 }
 
@@ -64,7 +64,7 @@ test("[T010] a change in a project that is not open updates its list status line
   const donePath = await addProject(page, "done");
 
   // Both listed with their initial status. Filter each item by its unique path.
-  const items = page.getByRole("listitem");
+  const items = page.getByTestId("project-row");
   await expect(items).toHaveCount(2);
   const inProgressItem = items.filter({ hasText: inProgress });
   const doneItem = items.filter({ hasText: donePath });
@@ -94,7 +94,7 @@ test("[T010] deleting a registered project's folder shows a missing status witho
   const inProgress = await addProject(page, "in-progress");
   const donePath = await addProject(page, "done");
 
-  const items = page.getByRole("listitem");
+  const items = page.getByTestId("project-row");
   await expect(items).toHaveCount(2);
 
   // Simulate the in-progress project's folder disappearing: it no longer reads as

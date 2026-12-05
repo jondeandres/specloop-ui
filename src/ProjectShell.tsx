@@ -5,24 +5,24 @@ import { onWorkspaceChanged, readWorkspace } from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 import type { Workspace } from "./ipc/types/Workspace";
 
-/** The sections inside a project (R1). Content arrives in later tasks. */
-const SECTIONS = ["Plan", "Tasks", "Implementation"] as const;
-type Section = (typeof SECTIONS)[number];
+/** The sections inside a project (R1). `id` feeds the `section-tab-${id}` testid. */
+const SECTIONS = [
+  { id: "plan", label: "Plan" },
+  { id: "tasks", label: "Tasks" },
+  { id: "impl", label: "Implementation" },
+] as const;
+type SectionId = (typeof SECTIONS)[number]["id"];
 
 /**
- * R1 — the project shell: the user switches between the Plan, Tasks and
- * Implementation sections and can go back to the project list. The Tasks
- * section (R6) renders from the project's workspace, read on open; Plan and
- * Implementation are placeholders filled in by later tasks.
+ * The project shell (R1, prototype S0 header): a header with the project name,
+ * its folder path and the Plan / Tasks / Implementation tabs, over the section
+ * content. The rail (with "All projects" to return home) lives in AppShell. The
+ * Tasks section (R6) renders from the workspace read on open; Plan and
+ * Implementation are placeholders filled in by later tasks. The loop control in
+ * the header arrives with task 025.
  */
-export default function ProjectShell({
-  project,
-  onBack,
-}: {
-  project: ProjectEntry;
-  onBack: () => void;
-}) {
-  const [section, setSection] = useState<Section>("Plan");
+export default function ProjectShell({ project }: { project: ProjectEntry }) {
+  const [section, setSection] = useState<SectionId>("plan");
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,47 +52,72 @@ export default function ProjectShell({
     };
   }, [project.path]);
 
+  const done = workspace?.summary.done ?? project.done;
+  const total = workspace?.summary.total ?? project.total;
+
+  return (
+    <>
+      <header className="flex h-[var(--header-h)] items-center gap-4 border-b border-border px-4">
+        <div className="flex flex-col leading-tight">
+          <b className="font-semibold">{project.name}</b>
+          <small className="font-mono text-[11px] text-text-3">{project.path}</small>
+        </div>
+        <div role="tablist" className="flex h-full gap-0.5">
+          {SECTIONS.map((s) => {
+            const selected = s.id === section;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                role="tab"
+                data-testid={`section-tab-${s.id}`}
+                aria-selected={selected}
+                onClick={() => setSection(s.id)}
+                className={[
+                  "flex items-center gap-1.5 border-b-2 px-2.5 font-medium",
+                  selected
+                    ? "border-accent text-text"
+                    : "border-transparent text-text-2 hover:text-text",
+                ].join(" ")}
+              >
+                {s.label}
+                {s.id === "tasks" && total ? (
+                  <span className="text-xs font-normal tabular-nums text-text-3">
+                    {done}/{total}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        <span className="flex-1" />
+      </header>
+
+      <section aria-label={SECTIONS.find((s) => s.id === section)!.label} className="min-h-0 overflow-auto">
+        {renderSection()}
+      </section>
+    </>
+  );
+
   function renderSection() {
-    if (section !== "Tasks") {
-      return <p style={{ color: "var(--text-3)" }}>{section} section — coming soon.</p>;
+    if (section !== "tasks") {
+      const label = SECTIONS.find((s) => s.id === section)!.label;
+      return (
+        <div className="grid h-full place-items-center p-10 text-text-3">
+          {label} section — coming soon.
+        </div>
+      );
     }
     if (error) {
       return (
-        <p role="alert" style={{ color: "var(--st-blocked)" }}>
+        <p role="alert" className="p-6 text-st-blocked">
           {error}
         </p>
       );
     }
     if (!workspace) {
-      return <p style={{ color: "var(--text-3)" }}>Loading tasks…</p>;
+      return <p className="p-6 text-text-3">Loading tasks…</p>;
     }
     return <TasksSection workspace={workspace} />;
   }
-
-  return (
-    <main style={{ fontFamily: "system-ui", padding: "2rem" }}>
-      <header style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
-        <button onClick={onBack}>← Projects</button>
-        <h1 style={{ margin: 0 }}>{project.name}</h1>
-      </header>
-
-      <nav style={{ display: "flex", gap: "0.5rem", margin: "1rem 0" }}>
-        {SECTIONS.map((s) => (
-          <button
-            key={s}
-            onClick={() => setSection(s)}
-            aria-current={s === section ? "page" : undefined}
-            style={{ fontWeight: s === section ? 700 : 400 }}
-          >
-            {s}
-          </button>
-        ))}
-      </nav>
-
-      <section aria-label={section}>
-        <h2>{section}</h2>
-        {renderSection()}
-      </section>
-    </main>
-  );
 }

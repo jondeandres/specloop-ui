@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 
+import { StatusPill } from "./components/status/StatusPill";
 import { getToolSettings, setToolSettings } from "./ipc/client";
 import type { ToolSettings } from "./ipc/types/ToolSettings";
 import type { Theme } from "./ipc/types/Theme";
 import { useTheme } from "./theme/ThemeProvider";
 
 /**
- * ADR-007 — the settings panel: shows the resolved `node` and `claude` paths (or
- * the error naming the setting to fix) and lets the user override either path.
- * Reachable from the project list. Saving re-resolves and shows the new result.
+ * The settings screen (S10, R12/ADR-007): the tools the agent sidecar needs
+ * (node, claude) with their resolved paths or the error naming the setting to
+ * fix and an override for each, and the Appearance block (Light / Dark / System).
+ * Reachable from the rail; rendered inside AppShell's main area.
  */
-export default function SettingsPanel({ onBack }: { onBack: () => void }) {
+export default function SettingsPanel() {
   const [settings, setSettings] = useState<ToolSettings | null>(null);
   const [node, setNode] = useState("");
   const [claude, setClaude] = useState("");
@@ -38,72 +40,86 @@ export default function SettingsPanel({ onBack }: { onBack: () => void }) {
     }
   }
 
-  return (
-    <main style={{ fontFamily: "system-ui", padding: "2rem" }}>
-      <header style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
-        <button onClick={onBack}>← Projects</button>
-        <h1 style={{ margin: 0 }}>Settings</h1>
-      </header>
+  const toolError = settings?.error ? toolErrorMessage(settings) : null;
 
-      <section aria-label="Tool paths" style={{ marginTop: "1rem", maxWidth: 640 }}>
-        <h2>Tool paths</h2>
-        <p style={{ color: "var(--text-2)" }}>
-          Specloop UI needs <code>node</code> and <code>claude</code>. They are found via your
-          login shell; set a path below to override that.
+  return (
+    <div className="row-span-2 overflow-auto px-8 py-7" data-testid="settings">
+      <h2 className="mb-1 text-2xl font-semibold tracking-tight">Settings</h2>
+      <p className="mb-5 text-text-2">Tools the agent sidecar needs, and how the app looks.</p>
+
+      <section
+        aria-label="Tools"
+        className="mb-4 max-w-[720px] rounded-lg border border-border bg-bg p-5"
+      >
+        <h3 className="mb-1 text-md font-semibold">Tools</h3>
+        <p className="mb-3.5 text-text-2">
+          Found through your login shell at startup. An override wins over what is found.
         </p>
 
         {error && (
-          <p role="alert" style={{ color: "var(--st-blocked)" }}>
+          <p role="alert" className="mb-2 text-st-blocked">
             {error}
           </p>
         )}
 
-        {settings?.error && (
-          <p role="alert" style={{ color: "var(--st-blocked)" }}>
-            {toolErrorMessage(settings)}
-          </p>
-        )}
-
-        {settings?.paths && (
-          <dl style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "0.25rem 1rem" }}>
-            <dt style={{ fontWeight: 600 }}>node</dt>
-            <dd data-testid="resolved-node" style={{ margin: 0 }}>
-              {settings.paths.node}
-            </dd>
-            <dt style={{ fontWeight: 600 }}>claude</dt>
-            <dd data-testid="resolved-claude" style={{ margin: 0 }}>
-              {settings.paths.claude}
-            </dd>
-          </dl>
-        )}
-
-        <div style={{ display: "grid", gap: "0.75rem", marginTop: "1rem" }}>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            <span>node path override</span>
-            <input
-              aria-label="node path override"
-              value={node}
-              onChange={(e) => setNode(e.target.value)}
-              placeholder="leave blank to use the login shell"
-            />
+        <div className="mb-3 grid gap-1">
+          <label htmlFor="ov-node" className="font-medium">
+            node
           </label>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            <span>claude path override</span>
-            <input
-              aria-label="claude path override"
-              value={claude}
-              onChange={(e) => setClaude(e.target.value)}
-              placeholder="leave blank to use the login shell"
-            />
+          {settings?.paths && (
+            <div className="flex items-center gap-2">
+              <StatusPill status="done" label="Found" />
+              <span data-testid="resolved-node" className="font-mono text-text-2">
+                {settings.paths.node}
+              </span>
+            </div>
+          )}
+          <input
+            id="ov-node"
+            className="input font-mono"
+            aria-label="node path override"
+            value={node}
+            onChange={(e) => setNode(e.target.value)}
+            placeholder="Override path (optional)"
+          />
+        </div>
+
+        <div className="mb-3 grid gap-1" data-testid="tool-error">
+          <label htmlFor="ov-claude" className="font-medium">
+            claude
           </label>
-          <div>
-            <button onClick={handleSave}>Save</button>
-          </div>
+          {settings?.paths ? (
+            <div className="flex items-center gap-2">
+              <StatusPill status="done" label="Found" />
+              <span data-testid="resolved-claude" className="font-mono text-text-2">
+                {settings.paths.claude}
+              </span>
+            </div>
+          ) : toolError ? (
+            <div role="alert" className="flex items-center gap-2">
+              <StatusPill status="blocked" label="Not found" />
+              <span className="text-st-blocked">{toolError}</span>
+            </div>
+          ) : null}
+          <input
+            id="ov-claude"
+            className="input font-mono"
+            aria-label="claude path override"
+            value={claude}
+            onChange={(e) => setClaude(e.target.value)}
+            placeholder="/path/to/claude"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn btn-pri" onClick={handleSave}>
+            Save overrides
+          </button>
         </div>
       </section>
 
       <AppearanceSection />
-    </main>
+    </div>
   );
 }
 
@@ -122,32 +138,22 @@ const THEME_OPTIONS: { value: Theme; label: string; Icon: typeof Sun }[] = [
 function AppearanceSection() {
   const { theme, setTheme } = useTheme();
   return (
-    <section aria-label="Appearance" style={{ marginTop: "2rem", maxWidth: 640 }}>
-      <h2>Appearance</h2>
-      <div role="radiogroup" aria-label="Theme" style={{ display: "flex", gap: "0.5rem" }}>
+    <section aria-label="Appearance" className="max-w-[720px] rounded-lg border border-border bg-bg p-5">
+      <h3 className="mb-2.5 text-md font-semibold">Appearance</h3>
+      <div role="radiogroup" aria-label="Theme" className="flex gap-2">
         {THEME_OPTIONS.map(({ value, label, Icon }) => {
           const selected = theme === value;
           return (
             <button
               key={value}
+              type="button"
               role="radio"
               aria-checked={selected}
               data-testid={`theme-${value}`}
               onClick={() => setTheme(value)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "6px 12px",
-                borderRadius: "var(--r-md)",
-                border: selected ? "1px solid var(--accent)" : "1px solid var(--border)",
-                // Selected is the prototype's primary button: accent fill with
-                // its paired foreground (high contrast in both themes).
-                background: selected ? "var(--accent)" : "var(--bg)",
-                color: selected ? "var(--accent-fg)" : "var(--text)",
-                fontWeight: selected ? "var(--fw-semibold)" : "var(--fw-regular)",
-                cursor: "pointer",
-              }}
+              // Selected is the prototype's primary button (accent fill); both
+              // variants are token-driven via the shared .btn classes.
+              className={selected ? "btn btn-pri" : "btn"}
             >
               <Icon size={16} aria-hidden />
               {label}

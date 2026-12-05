@@ -117,3 +117,62 @@ body {
   font-size: var(--fs-sm);
   line-height: var(--lh);
 }
+
+/* A visible focus ring on every keyboard-focused control (R12). */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* Shared controls (prototype `.btn`, `.input`), all token-driven so the
+   raw-colour scan stays happy and they re-theme with data-theme. Reused across
+   the home, dialogs, the project header and settings. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: var(--r-md);
+  padding: 5px 10px;
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--bg-muted);
+}
+.btn[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-pri {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: var(--fw-semibold);
+}
+.btn-pri:hover {
+  background: var(--accent-hover);
+}
+.btn-dan {
+  color: var(--st-blocked);
+}
+.btn-ghost {
+  border-color: transparent;
+  box-shadow: none;
+  background: none;
+}
+.btn-ghost:hover {
+  background: var(--bg-muted);
+}
+
+.input {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  padding: 7px 10px;
+  font-size: var(--fs-md);
+  width: 100%;
+}
