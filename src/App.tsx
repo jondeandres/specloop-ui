@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 
 import AppShell, { type RailSelection } from "./components/AppShell";
@@ -6,12 +6,15 @@ import HomeScreen from "./HomeScreen";
 import { NewProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
 import ProjectShell from "./ProjectShell";
 import SettingsPanel from "./SettingsPanel";
+import QuitConfirmDialog from "./run/QuitConfirmDialog";
+import { useQuitConfirm } from "./run/useQuitConfirm";
 import {
   listProjects,
   newProject,
   onAnyWorkspaceChanged,
   openProject,
   removeProject,
+  stopRun,
 } from "./ipc/client";
 import type { ProjectEntry } from "./ipc/types/ProjectEntry";
 
@@ -35,6 +38,23 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [showNewDialog, setShowNewDialog] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<ProjectEntry | null>(null);
+  // R7 (prototype S9): the open project whose run is currently active (only one
+  // project is open at a time), so closing the app during a run asks for
+  // confirmation and stops that run. ProjectShell reports its run state here.
+  const activeRunProject = useRef<string | null>(null);
+  const onRunActiveChange = useCallback(
+    (active: boolean) => {
+      activeRunProject.current = active && route.kind === "project" ? route.project.path : null;
+    },
+    [route],
+  );
+  const quit = useQuitConfirm(
+    () => activeRunProject.current !== null,
+    async () => {
+      const project = activeRunProject.current;
+      if (project) await stopRun(project);
+    },
+  );
 
   async function refresh() {
     setProjects(await listProjects());
@@ -102,7 +122,7 @@ export default function App() {
   if (route.kind === "settings") {
     main = <SettingsPanel />;
   } else if (route.kind === "project") {
-    main = <ProjectShell project={route.project} />;
+    main = <ProjectShell project={route.project} onRunActiveChange={onRunActiveChange} />;
   } else {
     main = (
       <HomeScreen
@@ -138,6 +158,9 @@ export default function App() {
           onCancel={() => setRemoveTarget(null)}
           onConfirm={() => handleRemove(removeTarget)}
         />
+      )}
+      {quit.confirming && (
+        <QuitConfirmDialog onKeepRunning={quit.keepRunning} onStopAndQuit={quit.stopAndQuit} />
       )}
     </>
   );

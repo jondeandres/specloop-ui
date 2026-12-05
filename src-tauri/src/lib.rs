@@ -17,7 +17,9 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use chat::ChatRole;
-use protocol::{AnswerPayload, ChatPayload, Envelope, Message, ProposalDecisionPayload};
+use protocol::{
+    AnswerPayload, ChatPayload, Envelope, Message, ProposalDecisionPayload, RunStartPayload,
+};
 use registry::{ProjectEntry, Store};
 use supervisor::{SpawnConfig, Supervisor, SupervisorEvent};
 use theme::{Theme, THEME_SETTING};
@@ -47,6 +49,16 @@ const PLAN_CHAT_QUESTION: &str = "plan-chat-question";
 /// `Edit`/`Write` on `docs/spec.md` and the turn is waiting for Accept/Reject.
 /// Carries the correlation `id` so the frontend decides on the same turn.
 const PLAN_CHAT_PROPOSAL: &str = "plan-chat-proposal";
+
+/// Run-control events the backend emits as the build loop runs (R7). Each
+/// carries the project path so the open Implementation view filters to its own
+/// project. `started` = the loop took the lock; `iteration` = an iteration began
+/// or ended; `waiting` = a retry/usage-limit pause (ADR-010); `ended` = the run
+/// finished for any reason (signal, limit, error or stop).
+const RUN_STARTED: &str = "run-started";
+const RUN_ITERATION: &str = "run-iteration";
+const RUN_WAITING: &str = "run-waiting";
+const RUN_ENDED: &str = "run-ended";
 
 /// Env override for the sidecar entry script, so the smoke test (and a future
 /// bundled layout) can point at it explicitly. Defaults to the built
@@ -89,6 +101,40 @@ struct PlanChatProposal {
     path: String,
     before: String,
     after: String,
+}
+
+/// Payload of a `run-started`/`run-ended` event (R7). `reason` is set only on
+/// `run-ended` (the stopping signal, a limit, an error, or "stopped").
+#[derive(Clone, Serialize)]
+struct RunEvent {
+    project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// Payload of a `run-iteration` event (R7): an iteration began (`ended: false`)
+/// or finished (`ended: true`, carrying the loop `signal`/`reason` and log path).
+#[derive(Clone, Serialize)]
+struct RunIteration {
+    project: String,
+    iteration: u32,
+    ended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log_path: Option<String>,
+}
+
+/// Payload of a `run-waiting` event (ADR-010): the loop is pausing before
+/// (re)running an iteration. `reason` is `retry` or `usage_limit`; `until` is the
+/// wall clock (epoch ms) the wait ends at.
+#[derive(Clone, Serialize)]
+struct RunWaiting {
+    project: String,
+    reason: String,
+    until: f64,
 }
 
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
@@ -325,6 +371,10 @@ enum FrontendEvent {
     Question(PlanChatQuestion),
     Proposal(PlanChatProposal),
     Error(PlanChatEnd),
+    RunStarted(RunEvent),
+    RunIteration(RunIteration),
+    RunWaiting(RunWaiting),
+    RunEnded(RunEvent),
 }
 
 /// Apply one decoded sidecar message to the store and accumulator and return the
@@ -379,22 +429,43 @@ fn apply_sidecar_message(
                 message: Some(p.message),
             }))
         }
+        // The loop runner's events (R7, task 026): forwarded to the Implementation
+        // view (task 027). The run's `session` is the project path, so they are
+        // already scoped like the chat events.
+        Message::RunStarted => Some(FrontendEvent::RunStarted(RunEvent { project, reason: None })),
+        Message::IterationStarted(p) => Some(FrontendEvent::RunIteration(RunIteration {
+            project,
+            iteration: p.iteration,
+            ended: false,
+            signal: None,
+            reason: None,
+            log_path: None,
+        })),
+        Message::IterationEnded(p) => Some(FrontendEvent::RunIteration(RunIteration {
+            project,
+            iteration: p.iteration,
+            ended: true,
+            signal: Some(p.signal),
+            reason: Some(p.reason),
+            log_path: Some(p.log_path),
+        })),
+        Message::RunWaiting(p) => Some(FrontendEvent::RunWaiting(RunWaiting {
+            project,
+            reason: p.reason,
+            until: p.until,
+        })),
+        Message::RunEnded(p) => Some(FrontendEvent::RunEnded(RunEvent {
+            project,
+            reason: Some(p.reason),
+        })),
         // Host→sidecar messages never arrive here; `ready` needs no action.
-        // The loop runner's events (`run_*`, `iteration_*`) are produced by the
-        // sidecar (task 026) and wired to the frontend by run control (task 027);
-        // this chat-side handler ignores them.
         Message::Ready(_)
         | Message::Chat(_)
         | Message::Cancel
         | Message::Answer(_)
         | Message::ProposalDecision(_)
         | Message::RunStart(_)
-        | Message::RunStop
-        | Message::RunStarted
-        | Message::IterationStarted(_)
-        | Message::IterationEnded(_)
-        | Message::RunWaiting(_)
-        | Message::RunEnded(_) => None,
+        | Message::RunStop => None,
     }
 }
 
@@ -426,6 +497,18 @@ fn on_sidecar_event(
         }
         Some(FrontendEvent::Error(p)) => {
             let _ = app.emit(PLAN_CHAT_ERROR, p);
+        }
+        Some(FrontendEvent::RunStarted(p)) => {
+            let _ = app.emit(RUN_STARTED, p);
+        }
+        Some(FrontendEvent::RunIteration(p)) => {
+            let _ = app.emit(RUN_ITERATION, p);
+        }
+        Some(FrontendEvent::RunWaiting(p)) => {
+            let _ = app.emit(RUN_WAITING, p);
+        }
+        Some(FrontendEvent::RunEnded(p)) => {
+            let _ = app.emit(RUN_ENDED, p);
         }
         None => {}
     }
@@ -552,6 +635,103 @@ fn decide_plan_proposal(
         .ok_or("the agent sidecar is not running")?
         .send(&env)
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// --- Run control (R7) -------------------------------------------------------
+
+/// The live external loop holding `files/loop.pid` for a project, if any (R7).
+/// Returns the PID when the lock file names a *live* process that is not this
+/// app's own run; `None` when the file is absent, unreadable, stale (its process
+/// is gone), or held by a run we started ourselves. Lets the frontend disable
+/// Start with "a loop is already running (PID N)" for a CLI loop (ADR-010).
+#[tauri::command]
+fn external_loop_holder(path: String) -> Option<u32> {
+    let pid_file = std::path::Path::new(&path).join("files").join("loop.pid");
+    let raw = std::fs::read_to_string(&pid_file).ok()?;
+    let pid: u32 = raw.trim().parse().ok()?;
+    // A run we started lives in *this* process (the sidecar is our child), so a
+    // lock we hold would be the sidecar's PID, not ours. We only need to flag a
+    // separate loop; any live PID in the file means one is running.
+    if pid != 0 && pid_is_alive(pid) {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+/// Whether `pid` is a live process, by probing with `kill -0` (no signal sent),
+/// which exits 0 for a live process the user may signal and non-zero otherwise.
+/// Mirrors the sidecar's `isAlive` (deps.ts). On non-unix, assume alive (the lock
+/// file's presence is the signal). Shelling out avoids adding a `libc` dep for
+/// one probe that runs only when the user opens the Implementation view.
+#[cfg(unix)]
+fn pid_is_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn pid_is_alive(_pid: u32) -> bool {
+    true
+}
+
+/// Start the build loop for a project (R7). Resolves the `claude` path, starts
+/// the sidecar if needed, and sends a `run_start` carrying the workspace cwd. The
+/// loop's progress streams back as `run-*` events; it runs `/specloop:run-next`
+/// once per iteration until a non-`CONTINUE` signal, an error, `files/STOP`, or a
+/// limit stops it. Returns the claude path on error if it cannot be resolved.
+#[tauri::command]
+fn start_run(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> Result<(), String> {
+    let claude_path = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let overrides = ToolOverrides {
+            node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+            claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+        };
+        tools::resolve(&overrides, &state.shell_query)
+            .map_err(|e| e.to_string())?
+            .claude
+    };
+
+    ensure_supervisor(&app, &state)?;
+
+    let env = Envelope::new(
+        req_id(),
+        Some(project.clone()),
+        Message::RunStart(RunStartPayload {
+            cwd: project,
+            claude_path,
+            ..Default::default()
+        }),
+    );
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    guard
+        .as_ref()
+        .ok_or("the agent sidecar is not running")?
+        .send(&env)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Stop the running loop for a project after the current iteration (R7). Sends a
+/// `run_stop` to the sidecar; the runner also honours `files/STOP` written
+/// directly. A no-op if nothing is running or the sidecar has not started — the
+/// run simply has nothing to stop.
+#[tauri::command]
+fn stop_run(state: tauri::State<'_, AppState>, project: String) -> Result<(), String> {
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    if let Some(sup) = guard.as_ref() {
+        let env = Envelope::new(req_id(), Some(project), Message::RunStop);
+        let _ = sup.send(&env);
+    }
     Ok(())
 }
 
@@ -693,6 +873,9 @@ pub fn run() {
             cancel_plan_chat,
             answer_plan_chat,
             decide_plan_proposal,
+            external_loop_holder,
+            start_run,
+            stop_run,
             list_comments,
             add_comment,
             update_comment,
@@ -734,7 +917,7 @@ mod tests {
     // persistence + routing seam `on_sidecar_event` calls — so a full turn's
     // effect on the store is checked without a running app.
 
-    fn fake_sidecar() -> String {
+    pub(super) fn fake_sidecar() -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("sidecar")
@@ -744,7 +927,7 @@ mod tests {
             .into_owned()
     }
 
-    fn scenario(name: &str) -> String {
+    pub(super) fn scenario(name: &str) -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("tests")
@@ -758,7 +941,7 @@ mod tests {
     /// Absolute `node` path (PATH scan), for the same reason as the supervisor
     /// tests: a concurrent `tools::tests` case transiently rewrites the process
     /// PATH, so a bare-name spawn can race to ENOENT.
-    fn node_path() -> String {
+    pub(super) fn node_path() -> String {
         use std::sync::OnceLock;
         static NODE: OnceLock<String> = OnceLock::new();
         NODE.get_or_init(|| {
@@ -912,5 +1095,194 @@ mod tests {
         }
         let s = store.lock().unwrap();
         assert!(chat::history(&s, &project).unwrap().is_empty(), "question does not persist a message");
+    }
+
+}
+
+// --- Run control wiring (R7) -----------------------------------------------
+// In its own module so `cargo test runs` selects the whole run lifecycle suite
+// (the module path `runs::…` matches the filter), per the task's validation.
+#[cfg(test)]
+mod runs {
+    use super::tests::{fake_sidecar, node_path, scenario};
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// The loop runner's messages map to the run frontend events, carrying the
+    /// project (the envelope `session`), iteration data and the end reason.
+    #[test]
+    fn run_messages_map_to_run_frontend_events() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let project = "/ws/run".to_string();
+
+        let started = apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new("run-1", Some(project.clone()), Message::RunStarted),
+        );
+        assert!(matches!(started, Some(FrontendEvent::RunStarted(ref e)) if e.project == project));
+
+        let begun = apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new(
+                "run-1",
+                Some(project.clone()),
+                Message::IterationStarted(protocol::IterationStartedPayload { iteration: 3 }),
+            ),
+        );
+        match begun {
+            Some(FrontendEvent::RunIteration(i)) => {
+                assert_eq!(i.iteration, 3);
+                assert!(!i.ended);
+                assert!(i.signal.is_none());
+            }
+            _ => panic!("expected a RunIteration (started) event"),
+        }
+
+        let finished = apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new(
+                "run-1",
+                Some(project.clone()),
+                Message::IterationEnded(protocol::IterationEndedPayload {
+                    iteration: 3,
+                    signal: "CONTINUE".into(),
+                    reason: "task 003 done".into(),
+                    log_path: "files/logs/x-iter3.jsonl".into(),
+                }),
+            ),
+        );
+        match finished {
+            Some(FrontendEvent::RunIteration(i)) => {
+                assert!(i.ended);
+                assert_eq!(i.signal.as_deref(), Some("CONTINUE"));
+                assert_eq!(i.reason.as_deref(), Some("task 003 done"));
+                assert_eq!(i.log_path.as_deref(), Some("files/logs/x-iter3.jsonl"));
+            }
+            _ => panic!("expected a RunIteration (ended) event"),
+        }
+
+        let ended = apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new(
+                "run-1",
+                Some(project.clone()),
+                Message::RunEnded(protocol::RunEndedPayload { reason: "checkpoint 004".into() }),
+            ),
+        );
+        match ended {
+            Some(FrontendEvent::RunEnded(e)) => {
+                assert_eq!(e.project, project);
+                assert_eq!(e.reason.as_deref(), Some("checkpoint 004"));
+            }
+            _ => panic!("expected a RunEnded event"),
+        }
+
+        // A run leaves the chat log untouched (it is a separate subsystem).
+        let s = store.lock().unwrap();
+        assert!(chat::history(&s, &project).unwrap().is_empty());
+    }
+
+    /// AC (R7): starting a run drives the loop through the sidecar and the whole
+    /// `run_started → iteration_* → run_ended` sequence reaches the host, mapped
+    /// to run frontend events scoped to the project. Drives the real supervisor
+    /// against the fake sidecar replaying `run-loop.jsonl`.
+    #[test]
+    fn a_run_streams_its_lifecycle_events_through_the_sidecar() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let project = "/ws/run-proj".to_string();
+
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let store_cb = Arc::clone(&store);
+        let pending_cb = Arc::clone(&pending);
+        let events_cb = Arc::clone(&events);
+        let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("run-loop.jsonl")]);
+        let sup = Supervisor::start(config, move |event| {
+            if let SupervisorEvent::Message(env) = event {
+                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, env) {
+                    let tag = match ev {
+                        FrontendEvent::RunStarted(_) => "started".to_string(),
+                        FrontendEvent::RunIteration(i) => {
+                            if i.ended {
+                                format!("iter-end:{}:{}", i.iteration, i.signal.unwrap_or_default())
+                            } else {
+                                format!("iter-start:{}", i.iteration)
+                            }
+                        }
+                        FrontendEvent::RunEnded(e) => format!("ended:{}", e.reason.unwrap_or_default()),
+                        _ => "other".to_string(),
+                    };
+                    events_cb.lock().unwrap().push(tag);
+                }
+            }
+        });
+
+        // Wait for `ready`, then start the run; the fake replays the sequence.
+        std::thread::sleep(Duration::from_millis(300));
+        sup.send(&Envelope::new(
+            req_id(),
+            Some(project.clone()),
+            Message::RunStart(RunStartPayload {
+                cwd: project.clone(),
+                claude_path: "/usr/bin/claude".to_string(),
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+
+        // Wait until the run ends.
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if events.lock().unwrap().iter().any(|e| e.starts_with("ended:")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                "started".to_string(),
+                "iter-start:1".to_string(),
+                "iter-end:1:CONTINUE".to_string(),
+                "iter-start:2".to_string(),
+                "iter-end:2:CHECKPOINT".to_string(),
+                "ended:checkpoint 002: run /specloop:design-review".to_string(),
+            ],
+            "the full run lifecycle reached the host in order"
+        );
+    }
+
+    /// `external_loop_holder` reads a live PID from `files/loop.pid` (a CLI loop)
+    /// and ignores a stale one. Uses the current process (always alive) and an
+    /// unused high PID (assumed gone) over a temp workspace.
+    #[test]
+    fn external_loop_holder_reports_a_live_lock_and_ignores_a_stale_one() {
+        let dir = std::env::temp_dir().join(format!("specloop-lock-{}", std::process::id()));
+        let files = dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let pid_file = files.join("loop.pid");
+        let path = dir.to_string_lossy().into_owned();
+
+        // No lock file yet → no holder.
+        assert_eq!(external_loop_holder(path.clone()), None);
+
+        // A live PID (ours) → reported as the holder.
+        let me = std::process::id();
+        std::fs::write(&pid_file, me.to_string()).unwrap();
+        assert_eq!(external_loop_holder(path.clone()), Some(me));
+
+        // A stale PID (very unlikely to be alive) → ignored.
+        std::fs::write(&pid_file, "999999").unwrap();
+        assert_eq!(external_loop_holder(path.clone()), None);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

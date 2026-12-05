@@ -7,6 +7,9 @@ import SpecViewer from "./SpecViewer";
 import SpecProposal from "./proposals/SpecProposal";
 import { PROPOSAL_REJECT_MESSAGE } from "./proposals/reject";
 import TasksSection from "./TasksSection";
+import RunControlHeader from "./run/RunControlHeader";
+import ImplementationSection from "./run/ImplementationSection";
+import { useRun } from "./run/useRun";
 import {
   decidePlanProposal,
   deleteComment,
@@ -47,7 +50,14 @@ type SectionId = (typeof SECTIONS)[number]["id"];
  * Implementation are placeholders filled in by later tasks. The loop control in
  * the header arrives with task 025.
  */
-export default function ProjectShell({ project }: { project: ProjectEntry }) {
+export default function ProjectShell({
+  project,
+  onRunActiveChange,
+}: {
+  project: ProjectEntry;
+  /** Reports whether a run is active, so the app can confirm on quit (R7). */
+  onRunActiveChange?: (active: boolean) => void;
+}) {
   const [section, setSection] = useState<SectionId>("plan");
   const [planTab, setPlanTab] = useState<PlanTabId>("chat");
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -63,6 +73,13 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
   // After an accepted edit (R4, prototype S4b): show the accepted banner that
   // offers Sync tasks. Cleared on Later or when the user leaves the Spec tab.
   const [accepted, setAccepted] = useState(false);
+  // R7: the live run state (loop pill + Start/Resume/Stop) and the controls.
+  const run = useRun(project.path);
+
+  // Let the app confirm-on-quit while a run is active (R7, prototype S9).
+  useEffect(() => {
+    onRunActiveChange?.(run.isActive);
+  }, [run.isActive, onRunActiveChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -175,6 +192,17 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
           })}
         </div>
         <span className="flex-1" />
+        <RunControlHeader
+          state={run.state}
+          onStart={() => void run.start()}
+          onStop={() => void run.stop()}
+          summary={{
+            done,
+            total,
+            unsyncedChanges: workspace?.summary.unsynced_changes ?? 0,
+            lastSignal: workspace?.summary.last_signal ?? null,
+          }}
+        />
       </header>
 
       <section aria-label={SECTIONS.find((s) => s.id === section)!.label} className="min-h-0 overflow-auto">
@@ -300,13 +328,8 @@ export default function ProjectShell({ project }: { project: ProjectEntry }) {
         </div>
       );
     }
-    if (section !== "tasks") {
-      const label = SECTIONS.find((s) => s.id === section)!.label;
-      return (
-        <div className="grid h-full place-items-center p-10 text-text-3">
-          {label} section — coming soon.
-        </div>
-      );
+    if (section === "impl") {
+      return <ImplementationSection state={run.state} />;
     }
     if (error) {
       return (

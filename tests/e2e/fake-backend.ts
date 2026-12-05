@@ -203,6 +203,24 @@ let lastDecision: { id: string; accept: boolean; message: string } | null = null
 // ends the turn with no `chat_done`).
 let cancelled = false;
 
+// R7 (run control). A scripted run: `start_run` emits `run-*` events in order
+// (mirroring the sidecar loop). `runSteps` is the scripted sequence; a step with
+// `waitForStop` pauses the run until `stop_run` is called, then emits an
+// `ended` with its reason — so a spec can drive Start → Stop → ended and the
+// waiting-state → Stop path. `externalLock` is the PID `external_loop_holder`
+// reports (null = none), driving the CLI-lock disabled-Start case.
+type RunStep =
+  | { kind: "started" }
+  | { kind: "iteration"; iteration: number }
+  | { kind: "iteration-end"; iteration: number; signal: string; reason: string }
+  | { kind: "waiting"; reason: "retry" | "usage_limit"; until: number }
+  | { kind: "wait-for-stop"; stoppedReason: string }
+  | { kind: "ended"; reason: string };
+let nextRunSteps: RunStep[] = [];
+let externalLock: number | null = null;
+// A resolver the run awaits at a `wait-for-stop` step until `stop_run` is called.
+let pendingStop: (() => void) | null = null;
+
 // R3 (spec comments). Per-project comment list, standing in for the real SQLite
 // `comments` table (persisted in localStorage so a page reload re-reads them —
 // the UI-layer analogue of surviving an app restart). `commentSeq` assigns ids
@@ -452,6 +470,23 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return null;
     }
 
+    // Run control (task 027, R7). `external_loop_holder` reports a live CLI lock;
+    // `start_run` streams the scripted `run-*` events; `stop_run` releases a run
+    // paused at a `wait-for-stop` step (and is a no-op otherwise).
+    case "external_loop_holder":
+      return externalLock;
+    case "start_run": {
+      const project = String(args?.project ?? "");
+      if (typeof window !== "undefined") void streamRun(project);
+      return null;
+    }
+    case "stop_run": {
+      const resolve = pendingStop;
+      pendingStop = null;
+      resolve?.();
+      return null;
+    }
+
     // Spec comments (task 019, R3). Mirrors `comments.rs`: list/add/update/delete
     // keyed by project path, persisted (localStorage) so a reload re-reads them.
     case "list_comments": {
@@ -603,6 +638,59 @@ async function emitEvent(name: string, payload: unknown): Promise<void> {
   }
 }
 
+/**
+ * Stream a scripted run's `run-*` events for a project (R7), mirroring the real
+ * backend forwarding the sidecar loop. A `wait-for-stop` step pauses until
+ * `stop_run`, then ends the run with the step's reason — the analogue of the
+ * runner honouring `files/STOP` after the current iteration.
+ */
+async function streamRun(project: string): Promise<void> {
+  for (const step of nextRunSteps) {
+    switch (step.kind) {
+      case "started":
+        await emitEvent("run-started", { project });
+        break;
+      case "iteration":
+        await emitEvent("run-iteration", { project, iteration: step.iteration, ended: false });
+        break;
+      case "iteration-end":
+        await emitEvent("run-iteration", {
+          project,
+          iteration: step.iteration,
+          ended: true,
+          signal: step.signal,
+          reason: step.reason,
+          log_path: `files/logs/iter${step.iteration}.jsonl`,
+        });
+        break;
+      case "waiting":
+        await emitEvent("run-waiting", { project, reason: step.reason, until: step.until });
+        break;
+      case "wait-for-stop":
+        await new Promise<void>((resolve) => {
+          pendingStop = () => resolve();
+        });
+        await emitEvent("run-ended", { project, reason: step.stoppedReason });
+        return;
+      case "ended":
+        await emitEvent("run-ended", { project, reason: step.reason });
+        return;
+    }
+    // Yield so the UI renders each state transition.
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/** Script the next `start_run`'s `run-*` event sequence (R7). */
+export function setNextRun(steps: RunStep[]): void {
+  nextRunSteps = steps;
+}
+
+/** Set the PID `external_loop_holder` reports (a CLI loop); `null` = none (R7). */
+export function setExternalLock(pid: number | null): void {
+  externalLock = pid;
+}
+
 /** Script the agent's reply for the next `send_plan_chat` (R2 streaming). */
 export function setNextChatReply(reply: { deltas: string[]; session_id: string }): void {
   nextChatReply = reply;
@@ -680,6 +768,9 @@ export function resetFakeBackend(): void {
   lastAnswer = null;
   pendingDecision = null;
   lastDecision = null;
+  nextRunSteps = [];
+  externalLock = null;
+  pendingStop = null;
   saveRegistry([]);
   saveTheme("system");
   saveChat({ messages: {}, sessions: {} });

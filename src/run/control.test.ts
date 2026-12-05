@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+
+import { runBanner, runControl, waitingPillText } from "./control";
+
+describe("runControl (R7, prototype S7a)", () => {
+  const base = { done: 2, total: 10, unsyncedChanges: 0, lastSignal: null, externalLockHolder: null };
+
+  it("labels Start before any work and Resume once a task is done", () => {
+    expect(runControl({ ...base, done: 0 }).kind).toBe("start");
+    expect(runControl({ ...base, done: 0 }).label).toBe("Start");
+    expect(runControl({ ...base, done: 2 }).kind).toBe("resume");
+    expect(runControl({ ...base, done: 2 }).label).toBe("Resume");
+  });
+
+  it("labels Resume when a run left a signal even with nothing done yet", () => {
+    expect(runControl({ ...base, done: 0, lastSignal: "CHECKPOINT" }).kind).toBe("resume");
+  });
+
+  it("enables Start when tasks exist, are in sync, no external loop, work remains", () => {
+    const c = runControl(base);
+    expect(c.enabled).toBe(true);
+    expect(c.reason).toBeNull();
+  });
+
+  it("disables with a reason when there are no tasks", () => {
+    const c = runControl({ ...base, total: 0, done: 0 });
+    expect(c.enabled).toBe(false);
+    expect(c.reason).toMatch(/no tasks/i);
+  });
+
+  it("disables with a reason when tasks are out of sync", () => {
+    const c = runControl({ ...base, unsyncedChanges: 1 });
+    expect(c.enabled).toBe(false);
+    expect(c.reason).toMatch(/out of sync/i);
+  });
+
+  it("disables with the PID when an external loop holds the lock", () => {
+    const c = runControl({ ...base, externalLockHolder: 4321 });
+    expect(c.enabled).toBe(false);
+    expect(c.reason).toMatch(/already running .*4321/i);
+  });
+
+  it("disables when all tasks are done", () => {
+    const c = runControl({ ...base, done: 10, total: 10 });
+    expect(c.enabled).toBe(false);
+    expect(c.reason).toMatch(/all tasks are done/i);
+  });
+
+  it("reports no tasks before out of sync when both hold", () => {
+    const c = runControl({ ...base, total: 0, done: 0, unsyncedChanges: 3 });
+    expect(c.reason).toMatch(/no tasks/i);
+  });
+});
+
+describe("waitingPillText (ADR-010)", () => {
+  const at = () => "14:05";
+  it("reads a transient retry without a time", () => {
+    expect(waitingPillText("retry", 0, at)).toBe("Retrying…");
+  });
+  it("reads a usage-limit reset until HH:MM", () => {
+    expect(waitingPillText("usage_limit", 1, at)).toBe("Waiting for usage limit until 14:05");
+  });
+});
+
+describe("runBanner (prototype S7d/e)", () => {
+  it("colours and titles each signal distinctly", () => {
+    expect(runBanner({ signal: "BLOCKED", reason: "task 6 blocked", error: false })).toEqual({
+      key: "blocked",
+      title: "Loop stopped: BLOCKED.",
+      detail: "task 6 blocked",
+    });
+    expect(runBanner({ signal: "DONE", reason: "all done", error: false })).toEqual({
+      key: "done",
+      title: "Loop finished: DONE.",
+      detail: "all done",
+    });
+    expect(runBanner({ signal: "CHECKPOINT", reason: "review", error: false }).key).toBe("checkpoint");
+    expect(runBanner({ signal: "NEEDS_HUMAN", reason: "pick one", error: false }).key).toBe("waiting");
+  });
+
+  it("reads a plain stop as neutral", () => {
+    const b = runBanner({ signal: null, reason: "stopped", error: false });
+    expect(b.title).toMatch(/stopped/i);
+    expect(b.key).toBe("todo");
+  });
+
+  it("reads an error as a red error banner", () => {
+    const b = runBanner({ signal: null, reason: "claude exited — see files/logs/x.jsonl", error: true });
+    expect(b.key).toBe("blocked");
+    expect(b.title).toMatch(/error/i);
+    expect(b.detail).toMatch(/files\/logs/);
+  });
+});

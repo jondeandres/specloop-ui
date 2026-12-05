@@ -16,9 +16,15 @@
 //                                          persists it as the resume id).
 //   { "exit":    { "code": <number> } }    flush, then exit (to test crash +
 //                                          restart)
+//   { "on_run":  { "events": [ { "type": "...", "payload"?: {...} }, ... ] } }
+//                                          per host `run_start`, emit each event
+//                                          in order echoing the request's
+//                                          id + session (R7 run control: the
+//                                          host routes run-* events back by
+//                                          session = project path).
 //
 // Startup directives (`emit`, `exit`) run in order before stdin is read;
-// `on_chat` directives register a per-chat reply.
+// `on_chat`/`on_run` directives register a per-chat / per-run reply.
 
 import { createInterface } from "node:readline";
 import { readFileSync, writeSync } from "node:fs";
@@ -42,6 +48,7 @@ function loadScenario(path) {
 function run(scenarioPath) {
   const directives = loadScenario(scenarioPath);
   const chatReplies = [];
+  const runReplies = [];
 
   for (const d of directives) {
     if ("emit" in d) {
@@ -50,11 +57,13 @@ function run(scenarioPath) {
       process.exit(d.exit.code);
     } else if ("on_chat" in d) {
       chatReplies.push(d.on_chat);
+    } else if ("on_run" in d) {
+      runReplies.push(d.on_run);
     }
   }
 
   // Nothing left to react to: exit cleanly so the pipe closes.
-  if (chatReplies.length === 0) {
+  if (chatReplies.length === 0 && runReplies.length === 0) {
     process.exit(0);
   }
 
@@ -85,6 +94,14 @@ function run(scenarioPath) {
             type: "chat_done",
             payload: { session_id: reply.session_id },
           });
+        }
+      }
+    } else if (env.type === "run_start") {
+      // Emit each scripted run event in order, echoing the request's id/session
+      // so the host routes them back to this project (R7).
+      for (const reply of runReplies) {
+        for (const ev of reply.events) {
+          send({ v: PROTOCOL_VERSION, id: env.id, session: env.session, type: ev.type, payload: ev.payload });
         }
       }
     }

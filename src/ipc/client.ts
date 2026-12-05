@@ -25,6 +25,13 @@ export const PLAN_CHAT_QUESTION = "plan-chat-question";
 /** Plan-chat event for a proposed spec edit (R4): the turn awaits Accept/Reject. */
 export const PLAN_CHAT_PROPOSAL = "plan-chat-proposal";
 
+/** Run-control stream events (R7): the loop started, an iteration began/ended,
+ * the loop is waiting (ADR-010), and the run ended. */
+export const RUN_STARTED = "run-started";
+export const RUN_ITERATION = "run-iteration";
+export const RUN_WAITING = "run-waiting";
+export const RUN_ENDED = "run-ended";
+
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
   return invoke<ProjectEntry[]>("list_projects");
@@ -170,6 +177,90 @@ export function decidePlanProposal(
   message: string,
 ): Promise<void> {
   return invoke<void>("decide_plan_proposal", { project, id, accept, message });
+}
+
+// --- Run control (R7) -------------------------------------------------------
+
+/**
+ * The PID of a live external loop holding `files/loop.pid` for a project (R7),
+ * or `null` when none/stale. A CLI loop running the same project shows as a
+ * disabled-Start reason (ADR-010).
+ */
+export function externalLoopHolder(path: string): Promise<number | null> {
+  return invoke<number | null>("external_loop_holder", { path });
+}
+
+/**
+ * Start the build loop for a project (R7). The loop runs `/specloop:run-next`
+ * once per iteration; progress streams back as `run-*` events. Rejects if the
+ * agent (node/claude) cannot be resolved.
+ */
+export function startRun(project: string): Promise<void> {
+  return invoke<void>("start_run", { project });
+}
+
+/**
+ * Stop the running loop for a project after the current iteration (R7). A no-op
+ * if nothing is running.
+ */
+export function stopRun(project: string): Promise<void> {
+  return invoke<void>("stop_run", { project });
+}
+
+/** Payload of a `run-started` / `run-ended` event. `reason` is set on `ended`. */
+export interface RunEvent {
+  project: string;
+  reason?: string;
+}
+
+/** Payload of a `run-iteration` event: an iteration began or (if `ended`) finished. */
+export interface RunIteration {
+  project: string;
+  iteration: number;
+  ended: boolean;
+  signal?: string;
+  reason?: string;
+  log_path?: string;
+}
+
+/** Payload of a `run-waiting` event (ADR-010). */
+export interface RunWaiting {
+  project: string;
+  reason: string;
+  until: number;
+}
+
+/**
+ * Subscribe to a project's run-control stream (R7). `onStarted` fires when the
+ * loop takes the lock, `onIteration` per iteration begin/end, `onWaiting` on a
+ * retry/usage-limit pause, `onEnded` when the run finishes (with the reason).
+ * Each callback is filtered to `project`. Returns a promise of a single unlisten
+ * function that detaches all of them.
+ */
+export function onRun(
+  project: string,
+  handlers: {
+    onStarted: () => void;
+    onIteration: (it: RunIteration) => void;
+    onWaiting: (w: RunWaiting) => void;
+    onEnded: (reason: string) => void;
+  },
+): Promise<() => void> {
+  const subs = Promise.all([
+    listen<RunEvent>(RUN_STARTED, (e) => {
+      if (e.payload.project === project) handlers.onStarted();
+    }),
+    listen<RunIteration>(RUN_ITERATION, (e) => {
+      if (e.payload.project === project) handlers.onIteration(e.payload);
+    }),
+    listen<RunWaiting>(RUN_WAITING, (e) => {
+      if (e.payload.project === project) handlers.onWaiting(e.payload);
+    }),
+    listen<RunEvent>(RUN_ENDED, (e) => {
+      if (e.payload.project === project) handlers.onEnded(e.payload.reason ?? "stopped");
+    }),
+  ]);
+  return subs.then((offs) => () => offs.forEach((off) => off()));
 }
 
 // --- Spec comments (R3) -----------------------------------------------------
