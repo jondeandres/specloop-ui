@@ -18,7 +18,7 @@ async function waitForFakeBackend(page: Page): Promise<void> {
   );
 }
 
-/** Open a fixture workspace from the list and enter its Tasks section. */
+/** Add a fixture workspace (which enters its shell) and open its Tasks section. */
 async function openTasksSection(page: Page, fixture: FixtureWorkspace): Promise<void> {
   await page.evaluate((p) => {
     const f = (window as unknown as { __fakeBackend: FakeControls }).__fakeBackend;
@@ -26,8 +26,8 @@ async function openTasksSection(page: Page, fixture: FixtureWorkspace): Promise<
     f.setNextFolderPick(p);
   }, fixturePath(fixture));
 
+  // Open now enters the project's shell directly (task 009).
   await page.getByRole("button", { name: "Open project" }).click();
-  await page.getByRole("button", { name: new RegExp(fixture) }).first().click();
   await page.getByRole("button", { name: "Tasks" }).click();
 }
 

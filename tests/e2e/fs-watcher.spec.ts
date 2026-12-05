@@ -28,7 +28,7 @@ async function waitForFakeBackend(page: Page): Promise<void> {
   );
 }
 
-/** Open the tasks-rich fixture from the list and enter its Tasks section. */
+/** Add the tasks-rich fixture (which enters its shell) and open its Tasks section. */
 async function openTasksRich(page: Page): Promise<string> {
   const path = fixturePath("tasks-rich");
   await page.evaluate((p) => {
@@ -37,8 +37,8 @@ async function openTasksRich(page: Page): Promise<string> {
     f.setNextFolderPick(p);
   }, path);
 
+  // Open now enters the project's shell directly (task 009).
   await page.getByRole("button", { name: "Open project" }).click();
-  await page.getByRole("button", { name: /tasks-rich/ }).first().click();
   await page.getByRole("button", { name: "Tasks" }).click();
   return path;
 }

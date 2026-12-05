@@ -12,10 +12,11 @@ function basename(path: string): string {
 
 /**
  * R1 — the project list screen: shows every known project with name, path and a
- * one-line status; "New project" scaffolds an empty folder as a workspace and
- * adds it; "Open project" picks an existing folder (rejected with a message if
- * it is not a workspace) and adds it; "Remove from list" drops only the registry
- * entry; clicking a listed project opens its shell (the parent swaps it in).
+ * one-line status; "New project" scaffolds an empty folder as a workspace, adds
+ * it and opens its shell; "Open project" picks an existing folder (rejected with
+ * a message if it is not a workspace), adds it and opens its shell; "Remove from
+ * list" drops only the registry entry; clicking a listed project opens its shell
+ * (the parent swaps it in).
  */
 export default function ProjectList({ onOpen }: { onOpen: (project: ProjectEntry) => void }) {
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
@@ -34,8 +35,9 @@ export default function ProjectList({ onOpen }: { onOpen: (project: ProjectEntry
     const selected = await openFolderDialog({ directory: true, multiple: false });
     if (typeof selected !== "string") return; // cancelled
     try {
-      await newProject(selected, basename(selected));
+      const entry = await newProject(selected, basename(selected));
       await refresh();
+      onOpen(entry); // R1: a new project opens straight into its shell.
     } catch (e) {
       setError(String(e));
     }
@@ -46,8 +48,9 @@ export default function ProjectList({ onOpen }: { onOpen: (project: ProjectEntry
     const selected = await openFolderDialog({ directory: true, multiple: false });
     if (typeof selected !== "string") return; // cancelled
     try {
-      await openProject(selected, basename(selected));
+      const entry = await openProject(selected, basename(selected));
       await refresh();
+      onOpen(entry); // R1: a valid workspace opens straight into its shell.
     } catch (e) {
       setError(String(e));
     }
