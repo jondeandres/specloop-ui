@@ -16,7 +16,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use chat::ChatRole;
-use protocol::{ChatPayload, Envelope, Message};
+use protocol::{AnswerPayload, ChatPayload, Envelope, Message};
 use registry::{ProjectEntry, Store};
 use supervisor::{SpawnConfig, Supervisor, SupervisorEvent};
 use theme::{Theme, THEME_SETTING};
@@ -38,6 +38,10 @@ const WORKSPACE_CHANGED: &str = "workspace-changed";
 const PLAN_CHAT_DELTA: &str = "plan-chat-delta";
 const PLAN_CHAT_DONE: &str = "plan-chat-done";
 const PLAN_CHAT_ERROR: &str = "plan-chat-error";
+/// Plan-chat event for an agent question (R9): the agent called
+/// `AskUserQuestion` and the turn is waiting for the user's answer. Carries the
+/// correlation `id` so the frontend sends the answer back on the same turn.
+const PLAN_CHAT_QUESTION: &str = "plan-chat-question";
 
 /// Env override for the sidecar entry script, so the smoke test (and a future
 /// bundled layout) can point at it explicitly. Defaults to the built
@@ -58,6 +62,16 @@ struct PlanChatEnd {
     /// Set only on `plan-chat-error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+}
+
+/// Payload of a `plan-chat-question` event (R9): the agent is asking the user.
+/// `id` is the turn's correlation id — the frontend passes it to
+/// `answer_plan_chat` so the answer reaches the waiting tool call.
+#[derive(Clone, Serialize)]
+struct PlanChatQuestion {
+    project: String,
+    id: String,
+    questions: Vec<protocol::QuestionItem>,
 }
 
 /// The store behind a mutex: rusqlite's `Connection` is not `Sync`, and the
@@ -291,6 +305,7 @@ fn ensure_supervisor(app: &tauri::AppHandle, state: &AppState) -> Result<(), Str
 enum FrontendEvent {
     Delta(PlanChatDelta),
     Done(PlanChatEnd),
+    Question(PlanChatQuestion),
     Error(PlanChatEnd),
 }
 
@@ -304,6 +319,7 @@ fn apply_sidecar_message(
     env: Envelope,
 ) -> Option<FrontendEvent> {
     let project = env.session.clone()?;
+    let id = env.id.clone();
     match env.message {
         Message::ChatDelta(p) => {
             pending
@@ -326,6 +342,11 @@ fn apply_sidecar_message(
             }
             Some(FrontendEvent::Done(PlanChatEnd { project, message: None }))
         }
+        Message::Question(p) => Some(FrontendEvent::Question(PlanChatQuestion {
+            project,
+            id,
+            questions: p.questions,
+        })),
         Message::Error(p) => {
             pending.lock().map(|mut m| m.remove(&project)).ok();
             Some(FrontendEvent::Error(PlanChatEnd {
@@ -334,7 +355,7 @@ fn apply_sidecar_message(
             }))
         }
         // Host→sidecar messages never arrive here; `ready` needs no action.
-        Message::Ready(_) | Message::Chat(_) | Message::Cancel => None,
+        Message::Ready(_) | Message::Chat(_) | Message::Cancel | Message::Answer(_) => None,
     }
 }
 
@@ -357,6 +378,9 @@ fn on_sidecar_event(
         }
         Some(FrontendEvent::Done(p)) => {
             let _ = app.emit(PLAN_CHAT_DONE, p);
+        }
+        Some(FrontendEvent::Question(p)) => {
+            let _ = app.emit(PLAN_CHAT_QUESTION, p);
         }
         Some(FrontendEvent::Error(p)) => {
             let _ = app.emit(PLAN_CHAT_ERROR, p);
@@ -437,6 +461,28 @@ fn cancel_plan_chat(state: tauri::State<'_, AppState>, project: String) -> Resul
         // there is nothing to cancel.
         let _ = sup.send(&env);
     }
+    Ok(())
+}
+
+/// Answer the agent's pending question (R9). `id` is the question turn's
+/// correlation id (from the `plan-chat-question` event) so the answer reaches
+/// the held `AskUserQuestion` call; `answers` maps each question's text to the
+/// user's answer string (multi-select = chosen labels joined by `", "`). The
+/// turn then continues streaming the agent's reply.
+#[tauri::command]
+fn answer_plan_chat(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    id: String,
+    answers: HashMap<String, String>,
+) -> Result<(), String> {
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    let env = Envelope::new(id, Some(project), Message::Answer(AnswerPayload { answers }));
+    guard
+        .as_ref()
+        .ok_or("the agent sidecar is not running")?
+        .send(&env)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -524,7 +570,8 @@ pub fn run() {
             set_theme,
             read_plan_chat,
             send_plan_chat,
-            cancel_plan_chat
+            cancel_plan_chat,
+            answer_plan_chat
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -700,5 +747,45 @@ mod tests {
         let s = store.lock().unwrap();
         assert!(chat::history(&s, &project).unwrap().is_empty(), "no assistant message on error");
         assert!(pending.lock().unwrap().get(&project).is_none(), "accumulator cleared");
+    }
+
+    /// A `question` message becomes a `Question` frontend event carrying the
+    /// turn's correlation id and the questions, and does not touch the chat log
+    /// or the accumulator (the turn is still running).
+    #[test]
+    fn a_question_message_yields_a_question_event_carrying_the_id() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let project = "/ws/q".to_string();
+        let ev = apply_sidecar_message(
+            &store,
+            &pending,
+            Envelope::new(
+                "turn-42",
+                Some(project.clone()),
+                Message::Question(protocol::QuestionPayload {
+                    questions: vec![protocol::QuestionItem {
+                        question: "Which approach?".into(),
+                        header: "Approach".into(),
+                        multi_select: false,
+                        options: vec![protocol::QuestionOption {
+                            label: "A".into(),
+                            description: "".into(),
+                        }],
+                    }],
+                }),
+            ),
+        );
+        match ev {
+            Some(FrontendEvent::Question(q)) => {
+                assert_eq!(q.id, "turn-42");
+                assert_eq!(q.project, project);
+                assert_eq!(q.questions.len(), 1);
+                assert_eq!(q.questions[0].question, "Which approach?");
+            }
+            other => panic!("expected a Question event, got {:?}", other.is_some()),
+        }
+        let s = store.lock().unwrap();
+        assert!(chat::history(&s, &project).unwrap().is_empty(), "question does not persist a message");
     }
 }

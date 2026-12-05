@@ -19,6 +19,8 @@ export const WORKSPACE_CHANGED = "workspace-changed";
 export const PLAN_CHAT_DELTA = "plan-chat-delta";
 export const PLAN_CHAT_DONE = "plan-chat-done";
 export const PLAN_CHAT_ERROR = "plan-chat-error";
+/** Plan-chat event for an agent question (R9): the turn is awaiting an answer. */
+export const PLAN_CHAT_QUESTION = "plan-chat-question";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -137,6 +139,34 @@ export function cancelPlanChat(project: string): Promise<void> {
   return invoke<void>("cancel_plan_chat", { project });
 }
 
+/**
+ * Answer the agent's pending question (R9). `id` is the question turn's
+ * correlation id (from the `plan-chat-question` event); `answers` maps each
+ * question's text to the chosen answer (multi-select = labels joined by ", ").
+ * The agent continues the turn, streaming `plan-chat-*` events as before.
+ */
+export function answerPlanChat(
+  project: string,
+  id: string,
+  answers: Record<string, string>,
+): Promise<void> {
+  return invoke<void>("answer_plan_chat", { project, id, answers });
+}
+
+/** One selectable option in an agent question. */
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+
+/** One question the agent is asking (`AskUserQuestion`). */
+export interface QuestionItem {
+  question: string;
+  header: string;
+  options: QuestionOption[];
+  multi_select: boolean;
+}
+
 /** Payload of a `plan-chat-delta` event. */
 export interface PlanChatDelta {
   project: string;
@@ -149,11 +179,19 @@ export interface PlanChatEnd {
   message?: string;
 }
 
+/** Payload of a `plan-chat-question` event (R9). */
+export interface PlanChatQuestion {
+  project: string;
+  /** The turn's correlation id to pass to `answerPlanChat`. */
+  id: string;
+  questions: QuestionItem[];
+}
+
 /**
  * Subscribe to a project's plan-chat stream. `onDelta` fires per streamed chunk,
- * `onDone` when the turn finishes, `onError` on a failed turn. Each callback is
- * filtered to `project`. Returns a promise of a single unlisten function that
- * detaches all three.
+ * `onDone` when the turn finishes, `onError` on a failed turn, `onQuestion` when
+ * the agent asks the user (R9). Each callback is filtered to `project`. Returns
+ * a promise of a single unlisten function that detaches all of them.
  */
 export function onPlanChat(
   project: string,
@@ -161,6 +199,7 @@ export function onPlanChat(
     onDelta: (text: string) => void;
     onDone: () => void;
     onError: (message: string) => void;
+    onQuestion: (id: string, questions: QuestionItem[]) => void;
   },
 ): Promise<() => void> {
   const subs = Promise.all([
@@ -172,6 +211,9 @@ export function onPlanChat(
     }),
     listen<PlanChatEnd>(PLAN_CHAT_ERROR, (e) => {
       if (e.payload.project === project) handlers.onError(e.payload.message ?? "The agent turn failed.");
+    }),
+    listen<PlanChatQuestion>(PLAN_CHAT_QUESTION, (e) => {
+      if (e.payload.project === project) handlers.onQuestion(e.payload.id, e.payload.questions);
     }),
   ]);
   return subs.then((offs) => () => offs.forEach((off) => off()));

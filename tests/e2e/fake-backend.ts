@@ -173,9 +173,21 @@ function saveChat(store: ChatStore): void {
   if (hasLocalStorage()) globalThis.localStorage.setItem(CHAT_KEY, JSON.stringify(store));
 }
 
-type ChatReply = { deltas: string[]; session_id: string };
+// A scripted agent question (R9): when `nextQuestion` is set, the next turn
+// emits a `plan-chat-question` event and pauses until `answer_plan_chat` is
+// called, then streams the deltas/done — mirroring the real sidecar's held
+// `AskUserQuestion` call. `QuestionItem` matches the protocol shape (snake_case
+// `multi_select`). The answer the spec sends is recorded in `lastAnswer`.
+type FakeQuestionOption = { label: string; description: string };
+type FakeQuestion = { question: string; header: string; options: FakeQuestionOption[]; multi_select: boolean };
+type ChatReply = { deltas: string[]; session_id: string; question?: FakeQuestion[] };
 let nextChatReply: ChatReply = { deltas: ["Hello", " there"], session_id: "sdk-sess-1" };
 let lastResume: string | null = null;
+// The id the fake uses for a scripted question turn, and a resolver the turn
+// awaits until the spec answers via `answer_plan_chat`.
+const QUESTION_ID = "fake-q-1";
+let pendingAnswer: ((answers: Record<string, string>) => void) | null = null;
+let lastAnswer: { id: string; answers: Record<string, string> } | null = null;
 // When true, `cancel_plan_chat` was called before the current turn streamed its
 // `done`; the fake then suppresses that turn's `done` (the real backend's abort
 // ends the turn with no `chat_done`).
@@ -377,6 +389,20 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
     }
     case "cancel_plan_chat": {
       cancelled = true;
+      // Release a turn waiting on an unanswered question so it ends quietly
+      // (the `cancelled` flag makes `streamReply` return without streaming).
+      const waiting = pendingAnswer;
+      pendingAnswer = null;
+      waiting?.({});
+      return null;
+    }
+    case "answer_plan_chat": {
+      const id = String(args?.id ?? "");
+      const answers = (args?.answers ?? {}) as Record<string, string>;
+      lastAnswer = { id, answers };
+      const resolve = pendingAnswer;
+      pendingAnswer = null;
+      resolve?.(answers);
       return null;
     }
 
@@ -431,6 +457,16 @@ export function emitWorkspaceChanged(path: string): Promise<void> {
  */
 async function streamReply(project: string): Promise<void> {
   const reply = nextChatReply;
+  // A scripted question pauses the turn until the spec answers (R9), just like
+  // the real sidecar holding the `AskUserQuestion` call.
+  if (reply.question) {
+    await emitEvent("plan-chat-question", { project, id: QUESTION_ID, questions: reply.question });
+    await new Promise<void>((resolve) => {
+      pendingAnswer = () => resolve();
+    });
+    // A cancel while waiting clears `pendingAnswer` and sets `cancelled`.
+    if (cancelled) return;
+  }
   for (const text of reply.deltas) {
     if (cancelled) return;
     await emitEvent("plan-chat-delta", { project, text });
@@ -466,6 +502,24 @@ export function setNextChatReply(reply: { deltas: string[]; session_id: string }
   nextChatReply = reply;
 }
 
+/**
+ * Script an agent question (R9) into the next turn: the turn emits a
+ * `plan-chat-question`, pauses until `answer_plan_chat`, then streams `deltas`.
+ * `question` is the `QuestionItem[]` the card renders (snake_case `multi_select`).
+ */
+export function setNextChatQuestion(reply: {
+  question: FakeQuestion[];
+  deltas: string[];
+  session_id: string;
+}): void {
+  nextChatReply = reply;
+}
+
+/** The answer the last `answer_plan_chat` received (id + answers), or null. */
+export function getLastAnswer(): { id: string; answers: Record<string, string> } | null {
+  return lastAnswer;
+}
+
 /** The resume (SDK session) id the last `send_plan_chat` would have passed. */
 export function lastChatResume(): string | null {
   return lastResume;
@@ -498,6 +552,8 @@ export function resetFakeBackend(): void {
   nextChatReply = { deltas: ["Hello", " there"], session_id: "sdk-sess-1" };
   lastResume = null;
   cancelled = false;
+  pendingAnswer = null;
+  lastAnswer = null;
   saveRegistry([]);
   saveTheme("system");
   saveChat({ messages: {}, sessions: {} });

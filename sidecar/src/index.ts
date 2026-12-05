@@ -17,6 +17,7 @@ import { decode, encode, envelope, PROTOCOL_VERSION } from "./protocol/codec.js"
 import type { Envelope } from "./protocol/Envelope.js";
 import type { Message } from "./protocol/codec.js";
 import { runPlanTurn, type QueryFn } from "./sessions/plan.js";
+import { createQuestionController, type QuestionController } from "./policy/questions.js";
 
 /** Where the sidecar's handler sends envelope lines (stdout in production). */
 export type LineSink = (line: string) => void;
@@ -30,8 +31,10 @@ export type LineSink = (line: string) => void;
  * startup, then `handleLine(line)` for each stdin line.
  */
 export function createHandler(queryFn: QueryFn, sink: LineSink) {
-  // The AbortController of each session's in-flight turn, so `cancel` can abort it.
-  const inFlight = new Map<string, AbortController>();
+  // Each session's in-flight turn: the AbortController (so `cancel` aborts it)
+  // and the question controller (so an `answer` resolves a held question and a
+  // `cancel` tears a pending question down too).
+  const inFlight = new Map<string, { controller: AbortController; questions: QuestionController }>();
 
   function emitFor(id: string, session: string | null, message: Message): void {
     sink(encode(envelope(id, session, message)));
@@ -56,14 +59,24 @@ export function createHandler(queryFn: QueryFn, sink: LineSink) {
 
     if (env.type === "chat") {
       const controller = new AbortController();
-      if (session) inFlight.set(session, controller);
-      void runPlanTurn(queryFn, env.payload, (message) => emitFor(env.id, session, message), controller).finally(
-        () => {
-          if (session && inFlight.get(session) === controller) inFlight.delete(session);
-        },
-      );
+      const emit = (message: Message) => emitFor(env.id, session, message);
+      // A question is emitted on this turn's id/session; the host sends the
+      // answer back on the same id (R9).
+      const questions = createQuestionController(emit);
+      if (session) inFlight.set(session, { controller, questions });
+      void runPlanTurn(queryFn, env.payload, emit, controller, questions.canUseTool).finally(() => {
+        if (session && inFlight.get(session)?.controller === controller) inFlight.delete(session);
+      });
+    } else if (env.type === "answer") {
+      // Deliver the answer to the turn's held `AskUserQuestion` call. The wire
+      // type marks values optional (ts-rs); the host always sends strings.
+      const answers = env.payload.answers as Record<string, string>;
+      if (session) inFlight.get(session)?.questions.provideAnswer(answers);
     } else if (env.type === "cancel") {
-      if (session) inFlight.get(session)?.abort();
+      const turn = session ? inFlight.get(session) : undefined;
+      // Abort the turn and release any question waiting for an answer.
+      turn?.questions.abort();
+      turn?.controller.abort();
     }
     return env;
   }

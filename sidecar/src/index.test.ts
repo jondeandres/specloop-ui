@@ -75,6 +75,40 @@ describe("sidecar handler", () => {
     expect(out.some((e) => e.session === "plan" && (e.type === "chat_done" || e.type === "error"))).toBe(false);
   });
 
+  test("routes an agent question out and the host's answer back into the turn", async () => {
+    // A fake query that, mid-turn, calls canUseTool for AskUserQuestion and
+    // streams the answer it receives, then finishes.
+    const query: QueryFn = async function* (params) {
+      const canUseTool = (params.options as { canUseTool?: (t: string, i: Record<string, unknown>) => Promise<{ behavior: string; updatedInput?: Record<string, unknown> }> }).canUseTool!;
+      const result = await canUseTool("AskUserQuestion", {
+        questions: [{ question: "Which?", header: "H", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] }],
+      });
+      const answer = (result.updatedInput as { answers: Record<string, string> }).answers["Which?"];
+      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text: `picked ${answer}` } } };
+      yield { type: "result", subtype: "success", session_id: "s1" };
+    };
+
+    const out: Envelope[] = [];
+    const { handleLine } = createHandler(query, (line) => out.push(decode(line)));
+
+    handleLine(encode(envelope("turn-9", "plan", { type: "chat", payload: { text: "go", cwd: "/ws", claude_path: "/c", resume: null } })));
+    await flush();
+
+    // The question is emitted on the turn's id/session, before any answer.
+    const question = out.find((e) => e.type === "question");
+    expect(question).toBeDefined();
+    expect(question!.id).toBe("turn-9");
+    expect(question!.session).toBe("plan");
+
+    // The host answers on the same id; the turn continues and finishes.
+    handleLine(encode(envelope("turn-9", "plan", { type: "answer", payload: { answers: { "Which?": "B" } } })));
+    await flush();
+
+    const deltas = out.filter((e) => e.type === "chat_delta").map((e) => (e as any).payload.text);
+    expect(deltas).toEqual(["picked B"]);
+    expect(out.some((e) => e.type === "chat_done")).toBe(true);
+  });
+
   test("drops an unparseable line without throwing", () => {
     const { handleLine } = createHandler(fakeQuery(streamed), () => {});
     expect(() => handleLine("not json")).not.toThrow();

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
-import { onPlanChat, readPlanChat, sendPlanChat, cancelPlanChat } from "./ipc/client";
+import { onPlanChat, readPlanChat, sendPlanChat, cancelPlanChat, answerPlanChat } from "./ipc/client";
+import type { QuestionItem } from "./ipc/client";
 import type { ChatMessage } from "./ipc/types/ChatMessage";
+import AgentQuestion from "./components/AgentQuestion";
 
 /**
  * Plan chat (R2, prototype S2). The user converses with the agent to create and
@@ -22,6 +24,9 @@ export default function PlanChat({ project }: { project: string }) {
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // The agent's pending question (R9): shown as a card until answered. `id` is
+  // the turn's correlation id used to route the answer back.
+  const [question, setQuestion] = useState<{ id: string; questions: QuestionItem[] } | null>(null);
 
   const streamingRef = useRef("");
   const msgsEndRef = useRef<HTMLDivElement | null>(null);
@@ -33,6 +38,7 @@ export default function PlanChat({ project }: { project: string }) {
     setStreaming(null);
     setBusy(false);
     setError(null);
+    setQuestion(null);
     readPlanChat(project)
       .then((log) => {
         if (!cancelled) setMessages(log);
@@ -58,6 +64,7 @@ export default function PlanChat({ project }: { project: string }) {
         streamingRef.current = "";
         setStreaming(null);
         setBusy(false);
+        setQuestion(null);
         if (text.length > 0) {
           setMessages((prev) => [...prev, { role: "assistant", text, at: "" }]);
         }
@@ -66,7 +73,12 @@ export default function PlanChat({ project }: { project: string }) {
         streamingRef.current = "";
         setStreaming(null);
         setBusy(false);
+        setQuestion(null);
         setError(message);
+      },
+      onQuestion: (id, questions) => {
+        // The agent paused for the user (R9): show the card until answered.
+        setQuestion({ id, questions });
       },
     });
     return () => {
@@ -113,6 +125,29 @@ export default function PlanChat({ project }: { project: string }) {
     streamingRef.current = "";
     setStreaming(null);
     setBusy(false);
+    setQuestion(null);
+  }
+
+  // Answer the agent's pending question (R9): send it back, keep the Q&A in the
+  // transcript (one user line summarising the answer), and let the turn resume.
+  function answer(answers: Record<string, string>) {
+    if (!question) return;
+    const pending = question;
+    setQuestion(null);
+    setMessages((prev) => [
+      ...prev,
+      ...pending.questions.map((q) => ({
+        role: "assistant" as const,
+        text: `${q.header}: ${q.question}`,
+        at: "",
+      })),
+      { role: "user", text: formatAnswer(pending.questions, answers), at: "" },
+    ]);
+    answerPlanChat(project, pending.id, answers).catch((e) => {
+      setBusy(false);
+      setStreaming(null);
+      setError(String(e));
+    });
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -160,6 +195,14 @@ export default function PlanChat({ project }: { project: string }) {
         </div>
       )}
 
+      {question ? (
+        <div className="border-t border-border bg-bg py-3">
+          <div className="mx-auto max-w-[760px] px-6">
+            <AgentQuestion questions={question.questions} onAnswer={answer} />
+          </div>
+        </div>
+      ) : null}
+
       <div className="border-t border-border bg-bg py-3">
         <div className="mx-auto max-w-[760px] px-6">
           <div className="grid gap-2 rounded-lg border border-border-strong p-2.5">
@@ -204,6 +247,14 @@ export default function PlanChat({ project }: { project: string }) {
       </div>
     </div>
   );
+}
+
+/** A one-line transcript summary of the user's answer to each question. */
+function formatAnswer(questions: QuestionItem[], answers: Record<string, string>): string {
+  return questions
+    .map((q) => answers[q.question])
+    .filter((a) => a && a.length > 0)
+    .join(" · ");
 }
 
 /** One message bubble. The assistant's streaming turn ends with a blinking caret. */

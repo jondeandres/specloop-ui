@@ -17,6 +17,8 @@
 //! by later tasks; the variants here are the minimum the supervisor and the
 //! fake-sidecar scenarios exercise.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -71,9 +73,9 @@ impl Envelope {
 }
 
 /// Every protocol message, tagged by `type` with its `payload`. Host→sidecar
-/// (`Chat`, `Cancel`) and sidecar→host (`Ready`, `ChatDelta`, `ChatDone`,
-/// `Error`) share one enum; the tag disambiguates direction. Later tasks add
-/// `question`, `spec_proposal`, `run_*`, `answer`, … here.
+/// (`Chat`, `Cancel`, `Answer`) and sidecar→host (`Ready`, `ChatDelta`,
+/// `ChatDone`, `Question`, `Error`) share one enum; the tag disambiguates
+/// direction. Later tasks add `spec_proposal`, `run_*`, … here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../sidecar/src/protocol/")]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
@@ -94,6 +96,13 @@ pub enum Message {
     /// assistant text is the concatenation of the turn's `chat_delta`s, so this
     /// does not repeat it.
     ChatDone(ChatDonePayload),
+    /// Sidecar→host: the agent called `AskUserQuestion` (R2/R9, ADR-001). The
+    /// sidecar's `canUseTool` policy holds the tool call, emits this, and waits
+    /// for the host's matching [`Message::Answer`] (correlated by envelope `id`).
+    Question(QuestionPayload),
+    /// Host→sidecar: the user's answer to the pending question (R9). The sidecar
+    /// returns it to the SDK as the tool's `updatedInput` so the agent continues.
+    Answer(AnswerPayload),
     /// Sidecar→host: an error. With a `session` it is scoped to that session;
     /// without one it is a connection-level failure (e.g. the supervisor could
     /// not start the sidecar — a missing `node`).
@@ -144,6 +153,52 @@ pub struct ChatDonePayload {
     /// `resume` id so the next turn (even after a restart) keeps the agent's
     /// context (R2).
     pub session_id: String,
+}
+
+/// Payload of [`Message::Question`]: the `AskUserQuestion` call to present
+/// (R9). The 1–4 `questions` mirror the SDK tool's input; the host renders them
+/// and sends back a [`Message::Answer`] keyed by question text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct QuestionPayload {
+    /// One entry per question the agent is asking (the SDK allows 1–4).
+    pub questions: Vec<QuestionItem>,
+}
+
+/// One question in a [`QuestionPayload`]: its text, a short chip `header`, its
+/// selectable `options` and whether several may be chosen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct QuestionItem {
+    /// The full question text (also the key the answer is returned under).
+    pub question: String,
+    /// A short label shown as a chip/tag (the SDK's `header`).
+    pub header: String,
+    /// The selectable options (2–4); the host also offers a free-text "Other".
+    pub options: Vec<QuestionOption>,
+    /// Whether the user may pick several options (multi-select).
+    pub multi_select: bool,
+}
+
+/// One selectable option in a [`QuestionItem`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct QuestionOption {
+    /// The option's display text (the SDK's `label`).
+    pub label: String,
+    /// What choosing it means (the SDK's `description`); may be empty.
+    pub description: String,
+}
+
+/// Payload of [`Message::Answer`]: the user's answers (R9). Keyed by question
+/// text; a multi-select answer is the chosen labels joined by `", "`, matching
+/// the `AskUserQuestion` tool's `answers` shape so it can be handed back as the
+/// tool's `updatedInput`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct AnswerPayload {
+    /// Question text → the user's answer string.
+    pub answers: HashMap<String, String>,
 }
 
 /// Payload of [`Message::Error`].
@@ -198,6 +253,50 @@ mod tests {
     fn cancel_has_no_payload() {
         let env = Envelope::new("c1", Some("plan".to_string()), Message::Cancel);
         let line = env.to_line().unwrap();
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_question_envelope() {
+        let env = Envelope::new(
+            "q-1",
+            Some("plan".to_string()),
+            Message::Question(QuestionPayload {
+                questions: vec![QuestionItem {
+                    question: "Which database?".to_string(),
+                    header: "Database".to_string(),
+                    multi_select: false,
+                    options: vec![
+                        QuestionOption {
+                            label: "SQLite".to_string(),
+                            description: "Embedded".to_string(),
+                        },
+                        QuestionOption {
+                            label: "Postgres".to_string(),
+                            description: "Server".to_string(),
+                        },
+                    ],
+                }],
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "question");
+        assert_eq!(value["payload"]["questions"][0]["question"], "Which database?");
+        assert_eq!(value["payload"]["questions"][0]["multi_select"], false);
+        assert_eq!(value["payload"]["questions"][0]["options"][0]["label"], "SQLite");
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_an_answer_envelope() {
+        let mut answers = HashMap::new();
+        answers.insert("Which database?".to_string(), "SQLite".to_string());
+        let env = Envelope::new("q-1", Some("plan".to_string()), Message::Answer(AnswerPayload { answers }));
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "answer");
+        assert_eq!(value["payload"]["answers"]["Which database?"], "SQLite");
         assert_eq!(Envelope::from_line(&line).unwrap(), env);
     }
 }

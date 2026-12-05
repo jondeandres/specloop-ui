@@ -17,6 +17,7 @@
 
 import type { Message } from "../protocol/codec.js";
 import type { ChatPayload } from "../protocol/ChatPayload.js";
+import type { CanUseToolFn } from "../policy/questions.js";
 
 /**
  * The slice of the SDK's `query()` the plan session relies on: called with a
@@ -34,6 +35,8 @@ export interface QueryOptions {
   pathToClaudeCodeExecutable: string;
   includePartialMessages: true;
   permissionMode: "default";
+  /** Holds `AskUserQuestion` for the user (R9); allows every other tool. */
+  canUseTool?: CanUseToolFn;
   resume?: string;
   abortController: AbortController;
 }
@@ -56,7 +59,11 @@ export interface SdkMessage {
 }
 
 /** Build the `query()` options for one plan turn from the chat payload. */
-export function planOptions(payload: ChatPayload, abortController: AbortController): QueryOptions {
+export function planOptions(
+  payload: ChatPayload,
+  abortController: AbortController,
+  canUseTool?: CanUseToolFn,
+): QueryOptions {
   const options: QueryOptions = {
     cwd: payload.cwd,
     settingSources: ["user", "project"],
@@ -65,6 +72,7 @@ export function planOptions(payload: ChatPayload, abortController: AbortControll
     permissionMode: "default",
     abortController,
   };
+  if (canUseTool) options.canUseTool = canUseTool;
   if (payload.resume) options.resume = payload.resume;
   return options;
 }
@@ -87,8 +95,9 @@ export async function runPlanTurn(
   payload: ChatPayload,
   emit: (message: Message) => void,
   abortController: AbortController = new AbortController(),
+  canUseTool?: CanUseToolFn,
 ): Promise<void> {
-  const options = planOptions(payload, abortController);
+  const options = planOptions(payload, abortController, canUseTool);
   let sessionId: string | undefined;
   try {
     for await (const message of query({ prompt: payload.text, options })) {
