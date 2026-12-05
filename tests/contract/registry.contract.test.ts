@@ -53,7 +53,7 @@ test("remove_project drops only the entry; the workspace still reads", () => {
   expect(list()).toHaveLength(0);
 
   // read_workspace still serves the fixture: no files were deleted.
-  expect(() => handleCommand("read_workspace", { workspace: "done" })).not.toThrow();
+  expect(() => handleCommand("read_workspace", { path: fixturePath("done") })).not.toThrow();
   // Removing again is a no-op, not an error.
   expect(handleCommand("remove_project", { path: fixturePath("done") })).toBe(false);
 });

@@ -1,0 +1,17 @@
+id: "003"
+title: Remove a todo
+type: build
+status: todo
+covers: [R2]
+repo: todo-cli
+depends_on: ["002"]
+origin: C002
+description: |
+  Implement `todo remove <index>` deleting the item at that index.
+acceptance_criteria:
+  - "`todo remove <index>` deletes the item and persists it."
+validation:
+  - name: unit — remove deletes item
+    run: cd repos/todo-cli && cargo test remove
+attempts: 0
+notes: []

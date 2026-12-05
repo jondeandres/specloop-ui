@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type { ProjectEntry } from "./types/ProjectEntry";
+import type { Workspace } from "./types/Workspace";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -32,4 +33,13 @@ export function removeProject(path: string): Promise<boolean> {
  */
 export function newProject(path: string, name: string): Promise<ProjectEntry> {
   return invoke<ProjectEntry>("new_project", { path, name });
+}
+
+/**
+ * Read a project's full workspace (spec/design markdown, tasks, spec-changes,
+ * progress and the computed summary) for the read-only sections (R6+). Rejects
+ * (throws) if the folder cannot be read.
+ */
+export function readWorkspace(path: string): Promise<Workspace> {
+  return invoke<Workspace>("read_workspace", { path });
 }

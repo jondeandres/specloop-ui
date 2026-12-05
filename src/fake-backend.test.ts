@@ -8,15 +8,16 @@ test("handleCommand answers ping", () => {
   expect(handleCommand("ping")).toBe("pong");
 });
 
-test("handleCommand lists the five fixture workspaces", () => {
+test("handleCommand lists the fixture workspaces", () => {
   expect(handleCommand("list_fixture_workspaces")).toEqual([
     "empty",
     "spec-only",
     "in-progress",
     "blocked",
     "done",
+    "tasks-rich",
   ]);
-  expect(FIXTURE_WORKSPACES).toHaveLength(5);
+  expect(FIXTURE_WORKSPACES).toHaveLength(6);
 });
 
 test("handleCommand throws for an unknown command", () => {

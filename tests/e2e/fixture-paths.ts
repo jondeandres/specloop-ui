@@ -8,6 +8,7 @@ export const FIXTURE_WORKSPACES = [
   "in-progress",
   "blocked",
   "done",
+  "tasks-rich",
 ] as const;
 
 export type FixtureWorkspace = (typeof FIXTURE_WORKSPACES)[number];

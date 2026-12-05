@@ -17,6 +17,7 @@ import specOnly from "../../tests/fixtures/snapshots/spec-only.json";
 import inProgress from "../../tests/fixtures/snapshots/in-progress.json";
 import blocked from "../../tests/fixtures/snapshots/blocked.json";
 import done from "../../tests/fixtures/snapshots/done.json";
+import tasksRich from "../../tests/fixtures/snapshots/tasks-rich.json";
 
 // JSON imports widen string-literal enum fields (status, last_signal) to
 // `string`, so the snapshots are asserted as `Workspace` at this single boundary.
@@ -28,4 +29,5 @@ export const FIXTURE_WORKSPACE_DATA: Record<FixtureWorkspace, Workspace> = {
   "in-progress": inProgress as Workspace,
   blocked: blocked as Workspace,
   done: done as Workspace,
+  "tasks-rich": tasksRich as Workspace,
 };

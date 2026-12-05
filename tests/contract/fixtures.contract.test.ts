@@ -10,19 +10,21 @@
 
 import { expect, test, describe } from "vitest";
 
-import { FIXTURE_WORKSPACES, handleCommand } from "../e2e/fake-backend";
+import { FIXTURE_WORKSPACES, fixturePath, handleCommand } from "../e2e/fake-backend";
 import { FIXTURE_WORKSPACE_DATA } from "../../src/ipc/fixtures";
 
 test("the fake backend serves exactly the reader's snapshot for each fixture", () => {
+  // `read_workspace(path)` matches the real Rust command: the fake backend
+  // resolves the folder path to its fixture snapshot.
   for (const name of FIXTURE_WORKSPACES) {
-    const served = handleCommand("read_workspace", { workspace: name });
+    const served = handleCommand("read_workspace", { path: fixturePath(name) });
     expect(served, name).toEqual(FIXTURE_WORKSPACE_DATA[name]);
   }
 });
 
-test("read_workspace throws for an unknown fixture", () => {
-  expect(() => handleCommand("read_workspace", { workspace: "nope" })).toThrow(
-    /unknown fixture workspace/,
+test("read_workspace throws for a path with no fixture", () => {
+  expect(() => handleCommand("read_workspace", { path: "/nope" })).toThrow(
+    /no workspace fixture for path/,
   );
 });
 

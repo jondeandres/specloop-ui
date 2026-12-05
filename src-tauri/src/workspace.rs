@@ -426,7 +426,7 @@ mod tests {
             .join("fixtures")
             .join("snapshots");
         std::fs::create_dir_all(&out).expect("create snapshots dir");
-        for name in ["empty", "spec-only", "in-progress", "blocked", "done"] {
+        for name in ["empty", "spec-only", "in-progress", "blocked", "done", "tasks-rich"] {
             let mut ws = read_fixture(name);
             ws.root = format!("tests/fixtures/workspaces/{name}");
             let json = serde_json::to_string_pretty(&ws).expect("serialize snapshot");
@@ -521,6 +521,33 @@ mod tests {
         assert_eq!(pr.repo, "todo-cli");
         assert_eq!(pr.url, "https://example.com/todo-cli/pull/1");
         assert_eq!(pr.opened.as_deref(), Some("2026-02-01"));
+    }
+
+    #[test]
+    fn tasks_rich_covers_every_status_and_has_one_unsynced_change() {
+        // The fixture the Tasks section (R6) is exercised against: one task per
+        // status so the sidebar styling can be verified, and an unsynced
+        // spec-change so the banner shows.
+        let ws = read_fixture("tasks-rich");
+        assert_eq!(ws.tasks.len(), 6);
+        let statuses: Vec<TaskStatus> = ws.tasks.iter().map(|t| t.status.clone()).collect();
+        for want in [
+            TaskStatus::Todo,
+            TaskStatus::InProgress,
+            TaskStatus::Done,
+            TaskStatus::Blocked,
+            TaskStatus::Obsolete,
+            TaskStatus::Checkpoint,
+        ] {
+            assert!(statuses.contains(&want), "missing status {want:?}");
+        }
+        // Tasks stay in execution order (by id).
+        assert_eq!(
+            ws.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["001", "002", "003", "004", "005", "006"],
+        );
+        assert_eq!(ws.summary.unsynced_changes, 1);
+        assert_eq!(ws.spec_changes.len(), 2);
     }
 
     #[test]

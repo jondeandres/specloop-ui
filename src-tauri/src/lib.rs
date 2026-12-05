@@ -61,6 +61,16 @@ fn new_project(
     registry::open_project(&store, &path, &name, &now).map_err(|e| e.to_string())
 }
 
+/// Read the full Specloop workspace at `path` (spec/design markdown, tasks,
+/// spec-changes, progress and the computed summary). The Tasks and other
+/// read-only sections render from this (R6+). IO errors on the root surface as
+/// `Err(String)`; a missing optional file or a malformed task file does not
+/// fail the read (see `workspace::read_workspace`).
+#[tauri::command]
+fn read_workspace(path: String) -> Result<workspace::Workspace, String> {
+    workspace::read_workspace(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
 /// The Claude plugin cache (`~/.claude/plugins/cache`), where `specloop-init`
 /// is discovered. Falls back to an unlikely path if the home dir is unknown, so
 /// discovery simply finds nothing rather than panicking.
@@ -103,7 +113,8 @@ pub fn run() {
             list_projects,
             open_project,
             remove_project,
-            new_project
+            new_project,
+            read_workspace
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -125,7 +136,7 @@ mod tests {
     #[test]
     fn the_five_fixture_workspaces_exist() {
         let base = fixtures_dir();
-        for name in ["empty", "spec-only", "in-progress", "blocked", "done"] {
+        for name in ["empty", "spec-only", "in-progress", "blocked", "done", "tasks-rich"] {
             assert!(
                 base.join(name).join("tasks").join("progress.yaml").is_file(),
                 "missing fixture workspace: {name}"

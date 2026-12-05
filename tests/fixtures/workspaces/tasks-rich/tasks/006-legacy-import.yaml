@@ -1,0 +1,16 @@
+id: "006"
+title: Import todos from the legacy format
+type: build
+status: obsolete
+covers: [R1]
+repo: todo-cli
+depends_on: ["001"]
+origin: C001
+description: |
+  Import items from the pre-1.0 plain-text store. Dropped — no users on the old
+  format.
+acceptance_criteria:
+  - "`todo import <file>` reads the legacy format."
+validation: []
+attempts: 0
+notes: []

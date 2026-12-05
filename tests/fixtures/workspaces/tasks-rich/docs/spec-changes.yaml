@@ -1,0 +1,12 @@
+# Spec change log. Every edit to docs/spec.md gets an entry.
+# synced: false means the change is not yet reflected in tasks/ (run /tasks-sync).
+changes:
+  - id: C001
+    date: 2026-01-31
+    summary: Initial specification
+    synced: true
+    synced_at: 2026-01-31
+  - id: C002
+    date: 2026-02-01
+    summary: Add a `todo remove <index>` requirement
+    synced: false

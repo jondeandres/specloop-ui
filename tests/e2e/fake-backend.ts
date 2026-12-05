@@ -125,11 +125,15 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
     case "list_fixture_workspaces":
       return [...FIXTURE_WORKSPACES];
     case "read_workspace": {
-      const name = args?.workspace as FixtureWorkspace | undefined;
-      if (name && name in FIXTURE_WORKSPACE_DATA) {
-        return FIXTURE_WORKSPACE_DATA[name];
+      // Mirrors the real Rust command (`read_workspace(path)` → `Workspace`):
+      // resolve the folder path to its fixture snapshot, the same way the
+      // registry commands map a path to a fixture.
+      const path = String(args?.path ?? "");
+      const fixture = pathToFixture(path);
+      if (fixture) {
+        return FIXTURE_WORKSPACE_DATA[fixture];
       }
-      throw new Error(`fake-backend: unknown fixture workspace "${String(name)}"`);
+      throw new Error(`fake-backend: no workspace fixture for path "${path}"`);
     }
 
     // Registry (task 004).
