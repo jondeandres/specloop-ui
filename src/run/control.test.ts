@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { runBanner, runControl, waitingPillText } from "./control";
+import { endState, isStopSignal, runBanner, runControl, waitingPillText } from "./control";
 
 describe("runControl (R7, prototype S7a)", () => {
   const base = { done: 2, total: 10, unsyncedChanges: 0, lastSignal: null, externalLockHolder: null };
@@ -102,5 +102,32 @@ describe("runBanner (prototype S7d/e)", () => {
     expect(b.key).toBe("blocked");
     expect(b.title).toMatch(/error/i);
     expect(b.detail).toMatch(/files\/logs/);
+  });
+});
+
+describe("endState (T037, prototype S7d/S7e)", () => {
+  it("prefers this session's finished run", () => {
+    const ended = { signal: null, reason: "stopped", error: false };
+    expect(endState(ended, "BLOCKED", "x")).toBe(ended);
+  });
+
+  it("falls back to a persisted stop signal with its reason", () => {
+    expect(endState(null, "BLOCKED", "task 002 is blocked")).toEqual({
+      signal: "BLOCKED",
+      reason: "task 002 is blocked",
+      error: false,
+    });
+    expect(endState(null, "DONE", null)?.signal).toBe("DONE");
+  });
+
+  it("shows nothing for CONTINUE or no signal", () => {
+    expect(endState(null, "CONTINUE", "next")).toBeNull();
+    expect(endState(null, null, null)).toBeNull();
+  });
+
+  it("treats BLOCKED, NEEDS_HUMAN, CHECKPOINT and DONE as stop signals", () => {
+    expect(["BLOCKED", "NEEDS_HUMAN", "CHECKPOINT", "DONE"].every((s) => isStopSignal(s as never))).toBe(true);
+    expect(isStopSignal("CONTINUE")).toBe(false);
+    expect(isStopSignal(null)).toBe(false);
   });
 });

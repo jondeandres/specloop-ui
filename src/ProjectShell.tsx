@@ -384,6 +384,7 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
           lastSignal={workspace?.summary.last_signal ?? null}
           onAnswer={(id, answers) => void run.answer(id, answers)}
           onResolve={() => void run.resolve()}
+          onSyncTasks={syncTasks}
         />
       );
     }

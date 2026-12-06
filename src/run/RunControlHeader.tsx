@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Play, Square } from "lucide-react";
 
 import { StatusPill } from "../components/status/StatusPill";
-import { runControl, waitingPillText } from "./control";
+import { endState, isStopSignal, runControl, waitingPillText } from "./control";
+import { statusKeyForSignal } from "../components/status/statusMap";
 import type { RunState } from "./useRun";
 import type { LoopSignal } from "../ipc/types/LoopSignal";
 
@@ -88,8 +89,14 @@ export default function RunControlHeader({
     openQuestions: summary.openQuestions,
   });
   const testid = control.kind === "resume" ? "loop-resume" : "loop-start";
+  // A loop left stopped by a signal (this session or persisted) reads
+  // "Stopped · <SIGNAL>" (prototype S7d/S7e header).
+  const stopped = endState(state.ended, summary.lastSignal, null)?.signal ?? null;
   return (
     <div className="flex items-center gap-2.5">
+      {isStopSignal(stopped) ? (
+        <StatusPill status={statusKeyForSignal(stopped)} label={`Stopped · ${stopped}`} />
+      ) : null}
       {!control.enabled && control.reason ? (
         <span data-testid="loop-start-reason" className="text-xs text-text-3">
           {control.reason}

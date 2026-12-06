@@ -151,3 +151,27 @@ export function runBanner(ended: RunEnded): RunBanner {
   const verb = ended.signal === "DONE" ? "finished" : "stopped";
   return { key, title: `Loop ${verb}: ${ended.signal}.`, detail: ended.reason };
 }
+
+/** The signals that leave the loop stopped (or finished): the header reads "Stopped · <SIGNAL>". */
+const STOP_SIGNALS: readonly LoopSignal[] = ["BLOCKED", "NEEDS_HUMAN", "CHECKPOINT", "DONE"];
+
+/** True for a loop signal that stopped (or finished) the loop. */
+export function isStopSignal(signal: LoopSignal | null | undefined): signal is LoopSignal {
+  return signal != null && STOP_SIGNALS.includes(signal);
+}
+
+/**
+ * The end state to show while idle (prototype S7d/S7e): this session's finished
+ * run if there is one, else the persisted last signal from `progress.yaml` when
+ * it stopped the loop — so re-opening a BLOCKED or DONE project shows its end
+ * state without a run in this session. Null when nothing has stopped the loop.
+ */
+export function endState(
+  ended: RunEnded | null,
+  lastSignal: LoopSignal | null,
+  lastReason: string | null,
+): RunEnded | null {
+  if (ended) return ended;
+  if (isStopSignal(lastSignal)) return { signal: lastSignal, reason: lastReason ?? "", error: false };
+  return null;
+}

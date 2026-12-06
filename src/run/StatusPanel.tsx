@@ -45,10 +45,13 @@ function Empty({ children }: { children: string }) {
 export default function StatusPanel({
   summary,
   specChanges,
+  questionPending = null,
 }: {
   summary: StatusSummary;
   /** All spec changes; the unsynced ones are shown as pending (id + summary). */
   specChanges: SpecChange[];
+  /** A live run question waiting for the user (prototype S7c), shown under Needs you. */
+  questionPending?: { task: string | null; header: string | null } | null;
 }) {
   const { done, total, counts, last_signal, last_reason, open_questions, pull_requests } = summary;
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -102,6 +105,22 @@ export default function StatusPanel({
       )}
 
       <Heading>Needs you</Heading>
+      {questionPending ? (
+        <div
+          data-testid="status-question-pending"
+          className="mb-2 rounded-lg border border-border bg-bg p-2.5"
+        >
+          <div className="flex items-center gap-2">
+            <StatusIcon status="waiting" />
+            <b className="text-sm font-medium">Question pending</b>
+          </div>
+          {questionPending.task || questionPending.header ? (
+            <p className="m-0 mt-1 text-sm text-text-2">
+              {[questionPending.task, questionPending.header].filter(Boolean).join(" · ")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {needsYou ? (
         <div data-testid="status-needs-you" className="rounded-lg border border-border bg-bg p-2.5">
           <div className="flex items-center gap-2">
@@ -123,7 +142,7 @@ export default function StatusPanel({
             </p>
           ) : null}
         </div>
-      ) : (
+      ) : questionPending ? null : (
         <Empty>Nothing: no blocked tasks or open questions.</Empty>
       )}
 

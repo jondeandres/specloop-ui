@@ -134,7 +134,7 @@ export default function CommandPalette({
                           onSelect={() => run(c)}
                           data-testid="palette-item"
                           data-command={c.id}
-                          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 data-[selected=true]:bg-bg-muted data-[disabled=true]:cursor-not-allowed data-[disabled=true]:text-text-3"
+                          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 data-[selected=true]:bg-accent data-[selected=true]:text-accent-fg data-[disabled=true]:cursor-not-allowed data-[disabled=true]:text-text-3"
                         >
                           <Icon size={16} aria-hidden="true" className="shrink-0" />
                           <span className="flex-1">{c.label}</span>

@@ -6,6 +6,7 @@ import {
   GitCommit,
   MessageSquare,
   Play,
+  RefreshCw,
   ShieldCheck,
   Terminal,
   Wrench,
@@ -15,7 +16,7 @@ import {
 import AgentQuestion from "../components/AgentQuestion";
 import { StatusIcon } from "../components/status/StatusPill";
 import { statusKeyForTask } from "../components/status/statusMap";
-import { runBanner } from "./control";
+import { endState, runBanner, runControl } from "./control";
 import StatusPanel from "./StatusPanel";
 import type { FeedEntry } from "../ipc/client";
 import type { Task } from "../ipc/types/Task";
@@ -25,6 +26,7 @@ import type { SpecChange } from "../ipc/types/SpecChange";
 import type { StatusSummary } from "../ipc/types/StatusSummary";
 import type { StatusKey } from "../components/status/statusMap";
 import type { RunState } from "./useRun";
+import type { RunEnded } from "./control";
 
 /**
  * Literal `bg-st-*-bg` tint class per status key — written out so Tailwind emits
@@ -38,6 +40,17 @@ const BANNER_BG: Record<StatusKey, string> = {
   waiting: "bg-st-waiting-bg",
   checkpoint: "bg-st-checkpoint-bg",
   obsolete: "bg-st-obsolete-bg",
+};
+
+/** Literal `text-st-*` class per status key, for the strip's mono id. */
+const STRIP_FG: Record<StatusKey, string> = {
+  todo: "text-st-todo",
+  in_progress: "text-st-progress",
+  done: "text-st-done",
+  blocked: "text-st-blocked",
+  waiting: "text-st-waiting",
+  checkpoint: "text-st-checkpoint",
+  obsolete: "text-st-obsolete",
 };
 
 /** The icon for each feed-entry kind (prototype S7b). */
@@ -74,13 +87,30 @@ function clock(at: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(11, 16);
 }
 
+/**
+ * True for a feed line that reports a failure: "Validator: FAIL", a command with
+ * failed tests ("Ran …: 1 failed") or that failed outright ("Committed … (failed)").
+ */
+export function isFailedEntry(entry: FeedEntry): boolean {
+  if (entry.kind === "validator") return /:\s*FAIL\b/.test(entry.text);
+  if (entry.kind === "run" || entry.kind === "commit") return /\bfailed\b/i.test(entry.text);
+  return false;
+}
+
 /** A feed-entry line as a `<details>` (collapsed by default; expands to `detail`). */
 function Entry({ entry }: { entry: FeedEntry }) {
   const Icon = KIND_ICON[entry.kind] ?? Wrench;
+  // Failures use the status map's error visual (blocked icon + colour, prototype S7b).
+  const failed = isFailedEntry(entry);
   return (
-    <details data-testid="feed-entry" className="rounded-md" data-kind={entry.kind}>
+    <details
+      data-testid="feed-entry"
+      className="rounded-md"
+      data-kind={entry.kind}
+      data-failed={failed ? "true" : undefined}
+    >
       <summary className="grid cursor-pointer list-none grid-cols-[16px_minmax(0,1fr)_44px] items-center gap-2 rounded-md px-1.5 py-1 hover:bg-bg-subtle [&::-webkit-details-marker]:hidden">
-        <Icon size={14} className="text-text-3" />
+        {failed ? <StatusIcon status="blocked" /> : <Icon size={14} className="text-text-3" />}
         <span className="truncate text-sm">{entry.text}</span>
         <span className="text-right font-mono text-[11px] tabular-nums text-text-3">
           {clock(entry.at)}
@@ -111,7 +141,13 @@ function Group({
 }) {
   const span = timeSpan(entries);
   return (
-    <details className="mt-3" open={expanded} data-testid="feed-group" data-task={taskId}>
+    <details
+      className="mt-3"
+      open={expanded}
+      data-testid="feed-group"
+      data-task={taskId}
+      data-status={statusKey}
+    >
       <summary className="flex cursor-pointer list-none items-center gap-2 py-1.5 text-sm font-medium [&::-webkit-details-marker]:hidden">
         <StatusIcon status={statusKey} />
         <span className="font-mono text-xs text-text-3">{taskId || "—"}</span>
@@ -185,6 +221,7 @@ export default function ImplementationSection({
   lastSignal = null,
   onAnswer,
   onResolve,
+  onSyncTasks,
 }: {
   state: RunState;
   tasks: Task[];
@@ -200,8 +237,14 @@ export default function ImplementationSection({
   onAnswer?: (id: string, answers: Record<string, string>) => void;
   /** Start an unblock session to resolve the open questions (R9, S7d). */
   onResolve?: () => void;
+  /** Send `/specloop:tasks-sync` (the empty state's Sync tasks, prototype S7a). */
+  onSyncTasks?: () => void;
 }) {
-  const banner = state.ended ? runBanner(state.ended) : null;
+  const active = state.phase === "running" || state.phase === "waiting";
+  // The end state: this session's finished run, else the persisted stop signal
+  // (so re-opening a BLOCKED / DONE project shows it, prototype S7d/S7e).
+  const end = active ? null : endState(state.ended, lastSignal, summary?.last_reason ?? null);
+  const banner = end ? runBanner(end) : null;
   const panelSummary = summary ?? EMPTY_SUMMARY;
   const groups = groupFeed(state.feed);
   const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -211,7 +254,6 @@ export default function ImplementationSection({
   // Offer "Resolve" once a run left the project blocked / needing a human and
   // there are recorded open questions — but not while a run (or an unblock
   // session) is in flight. The last signal is carried by the end banner.
-  const active = state.phase === "running" || state.phase === "waiting";
   // The blocked state comes from this run's end banner if it just ended, else
   // from the persisted last signal in progress.yaml (so re-opening a blocked
   // project still shows the open questions and Resolve, prototype S7d).
@@ -221,14 +263,29 @@ export default function ImplementationSection({
     openQuestions.length > 0 &&
     (blockedSignal === "BLOCKED" || blockedSignal === "NEEDS_HUMAN");
 
+  // Start unavailable while idle (prototype S7a): the amber banner with the
+  // reason, unless an end banner already explains the stopped state.
+  const control =
+    !active && summary
+      ? runControl({
+          done: summary.done,
+          total: summary.total,
+          unsyncedChanges: summary.unsynced_changes,
+          lastSignal: summary.last_signal,
+          externalLockHolder: state.externalLockHolder,
+          openQuestions: summary.open_questions.length,
+        })
+      : null;
+  const unavailable = !banner && control && !control.enabled ? control.reason : null;
+
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_var(--sidepanel-w)]">
-      {/* The feed column (banner, current-task strip, feed + question area). */}
-      <div className="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]">
+      {/* Full-width banners above feed + status panel (prototype S7a/S7d/S7e). */}
       {banner ? (
         <div
-          role={state.ended?.error ? "alert" : "status"}
+          role={end?.error ? "alert" : "status"}
           data-testid="loop-stopped"
+          data-status={banner.key}
           className={`flex items-center gap-2.5 border-b border-border px-4 py-2 text-sm ${BANNER_BG[banner.key]}`}
         >
           <StatusIcon status={banner.key} />
@@ -236,35 +293,35 @@ export default function ImplementationSection({
             <b className="font-semibold">{banner.title}</b> {banner.detail}
           </p>
         </div>
-      ) : (
-        <div />
-      )}
-
-      {/* Current task strip (R8, prototype S7b). */}
-      {state.currentTask ? (
+      ) : unavailable ? (
         <div
-          data-testid="current-task"
-          className="flex items-center gap-3 border-b border-border px-5 py-3.5"
+          role="status"
+          data-testid="start-unavailable"
+          className="flex items-center gap-2.5 border-b border-border bg-st-waiting-bg px-4 py-2 text-sm"
         >
-          <StatusIcon status={state.phase === "running" || state.phase === "waiting" ? "in_progress" : current ? statusKeyForTask(current.status) : "in_progress"} />
-          <span className="font-mono text-lg font-semibold text-st-progress">{state.currentTask}</span>
-          <div className="min-w-0">
-            <h3 className="m-0 truncate text-lg font-semibold">
-              {current?.title ?? "Task in progress"}
-            </h3>
-            <small className="text-text-3">
-              {state.phase === "waiting"
-                ? "Waiting for you"
-                : state.phase === "running"
-                  ? `Iteration ${state.iteration ?? 1}`
-                  : "Last run"}
-            </small>
-          </div>
-          <span className="flex-1" />
+          <StatusIcon status="waiting" />
+          <p className="m-0">
+            <b className="font-semibold">Start is unavailable:</b> {unavailable}
+          </p>
         </div>
       ) : (
         <div />
       )}
+
+      <div
+        data-testid="impl-body"
+        className="grid min-h-0 grid-cols-[minmax(0,1fr)_var(--sidepanel-w)]"
+      >
+      {/* The feed column (current-task strip, feed + question area). */}
+      <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]">
+      <CurrentTask
+        state={state}
+        end={end}
+        current={current}
+        tasks={tasks}
+        summary={panelSummary}
+        waiting={q !== null}
+      />
 
       {/* The feed column: the activity feed (or empty state), then the pinned
           question / open-questions area at the bottom (prototype S7c/S7d). */}
@@ -273,9 +330,11 @@ export default function ImplementationSection({
           <div data-testid="activity-feed" tabIndex={0} className="overflow-auto px-5 pb-5 pt-2">
             {groups.map((g, i) => {
               const task = byId.get(g.taskId);
-              const statusKey: StatusKey = task ? statusKeyForTask(task.status) : "in_progress";
               // The last group is the live/current one; earlier groups collapse.
               const expanded = i === groups.length - 1;
+              // The current task's group reads in progress while a run is live.
+              const statusKey: StatusKey =
+                (expanded && active) || !task ? "in_progress" : statusKeyForTask(task.status);
               return (
                 <Group
                   key={g.key}
@@ -289,15 +348,22 @@ export default function ImplementationSection({
             })}
           </div>
         ) : (
-          <div className="grid place-items-center p-10 text-center text-text-3">
-            <div className="max-w-sm">
-              <div className="mx-auto mb-3 grid size-10 place-items-center rounded-full bg-bg-2 text-text-2">
+          <div data-testid="feed-empty" className="grid place-items-center p-10 text-center text-text-2">
+            <div className="max-w-[380px]">
+              <div className="mx-auto grid size-11 place-items-center rounded-lg bg-bg-muted text-text-3">
                 <Play size={18} aria-hidden="true" />
               </div>
-              <p className="m-0">
-                Start runs the loop from the project header: one task per iteration, each validated
-                by an independent agent. The activity feed appears here.
+              <h3 className="mb-1 mt-3 text-lg font-semibold text-text">No runs yet</h3>
+              <p className="m-0 mb-4">
+                Start runs the loop: one task per iteration, each validated by an independent agent.
+                The activity feed appears here.
               </p>
+              {panelSummary.unsynced_changes > 0 ? (
+                <button type="button" data-testid="sync-tasks" className="btn btn-pri" onClick={onSyncTasks}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                  Sync tasks
+                </button>
+              ) : null}
             </div>
           </div>
         )}
@@ -313,7 +379,85 @@ export default function ImplementationSection({
       </div>
       </div>
 
-      <StatusPanel summary={panelSummary} specChanges={specChanges} />
+      <StatusPanel
+        summary={panelSummary}
+        specChanges={specChanges}
+        questionPending={
+          q ? { task: state.currentTask, header: q.questions[0]?.header ?? null } : null
+        }
+      />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The current-task strip (prototype `current-task`): the live task while a run
+ * is going (amber "waiting" while a question waits, S7c); after a BLOCKED stop
+ * the blocked task (S7d); after DONE the finished summary (S7e); otherwise the
+ * task the last run worked on.
+ */
+function CurrentTask({
+  state,
+  end,
+  current,
+  tasks,
+  summary,
+  waiting,
+}: {
+  state: RunState;
+  end: RunEnded | null;
+  current: Task | undefined;
+  tasks: Task[];
+  summary: StatusSummary;
+  waiting: boolean;
+}) {
+  let strip: { status: StatusKey; id: string; title: string; sub: string } | null = null;
+  if (end?.signal === "DONE") {
+    const prs = summary.pull_requests.length;
+    strip = {
+      status: "done",
+      id: "DONE",
+      title: `All ${summary.total} tasks done${prs > 0 ? " · pull requests opened" : ""}`,
+      sub: end.reason,
+    };
+  } else if (end?.signal === "BLOCKED" && tasks.some((t) => t.status === "blocked")) {
+    const t = tasks.find((x) => x.status === "blocked")!;
+    strip = {
+      status: "blocked",
+      id: t.id,
+      title: t.title,
+      sub: `Blocked · ${t.attempts} ${t.attempts === 1 ? "attempt" : "attempts"}`,
+    };
+  } else if (state.currentTask) {
+    const live = state.phase === "running" || state.phase === "waiting";
+    strip = {
+      status: waiting ? "waiting" : live ? "in_progress" : current ? statusKeyForTask(current.status) : "in_progress",
+      id: state.currentTask,
+      title: current?.title ?? "Task in progress",
+      sub: waiting
+        ? "Waiting for your answer"
+        : state.phase === "waiting"
+          ? "Waiting"
+          : state.phase === "running"
+            ? `Iteration ${state.iteration ?? 1}`
+            : "Last run",
+    };
+  }
+  if (!strip) return <div />;
+  return (
+    <div
+      data-testid="current-task"
+      data-status={strip.status}
+      className="flex items-center gap-3 border-b border-border px-5 py-3.5"
+    >
+      <StatusIcon status={strip.status} />
+      <span className={`font-mono text-lg font-semibold ${STRIP_FG[strip.status]}`}>{strip.id}</span>
+      <div className="min-w-0">
+        <h3 className="m-0 truncate text-lg font-semibold">{strip.title}</h3>
+        {strip.sub ? <small className="text-text-3">{strip.sub}</small> : null}
+      </div>
+      <span className="flex-1" />
     </div>
   );
 }
