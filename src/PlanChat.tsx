@@ -250,7 +250,7 @@ export default function PlanChat({
 
       <div className="border-t border-border bg-bg py-3">
         <div className="mx-auto max-w-[760px] px-6">
-          <div className="grid gap-2 rounded-lg border border-border-strong p-2.5">
+          <div className="grid gap-2 rounded-lg border border-border-strong p-2.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus focus-within:outline-solid">
             <textarea
               aria-label="Message"
               className="min-h-[40px] resize-none border-0 bg-transparent text-md outline-none"
