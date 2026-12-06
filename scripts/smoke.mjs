@@ -29,7 +29,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const sidecarEntry = join(repoRoot, "sidecar", "dist", "index.js");
+// SPECLOOP_SIDECAR_ENTRY runs the smoke against another entry, e.g. the release bundle.
+const sidecarEntry = process.env.SPECLOOP_SIDECAR_ENTRY ?? join(repoRoot, "sidecar", "dist", "index.js");
 const PROTOCOL_VERSION = 1;
 const TIMEOUT_MS = 120_000; // per exchange
 

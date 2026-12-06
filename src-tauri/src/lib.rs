@@ -363,12 +363,21 @@ fn set_theme(state: tauri::State<'_, AppState>, theme: Theme) -> Result<Theme, S
 
 // --- Plan chat (R2) ---------------------------------------------------------
 
-/// The sidecar entry script. `SPECLOOP_SIDECAR_ENTRY` wins (the smoke test / a
-/// bundled layout); otherwise the built `sidecar/dist/index.js` beside the repo
-/// (dev layout, relative to this crate).
-fn sidecar_entry() -> PathBuf {
+/// The sidecar bundle inside the app's resources (release builds ship
+/// `sidecar/bundle/index.mjs` there, see `tauri.release.conf.json`).
+const BUNDLED_SIDECAR: &str = "sidecar/index.mjs";
+
+/// The sidecar entry script. `SPECLOOP_SIDECAR_ENTRY` wins (the smoke test);
+/// then the bundle in the app's resources (a released app); otherwise the built
+/// `sidecar/dist/index.js` beside the repo (dev layout, relative to this crate).
+fn sidecar_entry(resource_dir: Option<PathBuf>) -> PathBuf {
     if let Ok(path) = std::env::var(SIDECAR_ENTRY_ENV) {
         return PathBuf::from(path);
+    }
+    if let Some(bundled) = resource_dir.map(|dir| dir.join(BUNDLED_SIDECAR)) {
+        if bundled.is_file() {
+            return bundled;
+        }
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -398,7 +407,8 @@ fn ensure_supervisor(app: &tauri::AppHandle, state: &AppState) -> Result<(), Str
             .map_err(|e| e.to_string())?
             .node
     };
-    let config = SpawnConfig::new(node, vec![sidecar_entry().to_string_lossy().into_owned()]);
+    let entry = sidecar_entry(app.path().resource_dir().ok());
+    let config = SpawnConfig::new(node, vec![entry.to_string_lossy().into_owned()]);
 
     let app = app.clone();
     let store = Arc::clone(&state.store);
@@ -1128,6 +1138,24 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    #[test]
+    fn sidecar_entry_prefers_the_bundled_resource() {
+        let dir = std::env::temp_dir().join(format!("specloop-sidecar-res-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sidecar")).unwrap();
+        std::fs::write(dir.join(BUNDLED_SIDECAR), "// bundle").unwrap();
+        assert_eq!(sidecar_entry(Some(dir.clone())), dir.join(BUNDLED_SIDECAR));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sidecar_entry_falls_back_to_the_dev_build() {
+        let missing = std::env::temp_dir().join("specloop-no-such-resource-dir");
+        for resource_dir in [None, Some(missing)] {
+            let entry = sidecar_entry(resource_dir);
+            assert!(entry.ends_with("sidecar/dist/index.js"), "{entry:?}");
+        }
+    }
 
     /// Path to the shared fixture workspaces (../tests/fixtures/workspaces).
     fn fixtures_dir() -> PathBuf {
