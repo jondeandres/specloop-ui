@@ -16,8 +16,10 @@ describe("spec-proposal policy", () => {
   test("allows an Edit that does not target the spec, with no proposal", async () => {
     const emitted: Message[] = [];
     const { canUseTool } = createProposalController((m) => emitted.push(m), () => SPEC);
-    const result = await canUseTool("Edit", { file_path: "src/app.ts", old_string: "a", new_string: "b" });
-    expect(result).toEqual({ behavior: "allow" });
+    const input = { file_path: "src/app.ts", old_string: "a", new_string: "b" };
+    const result = await canUseTool("Edit", input);
+    // Allow echoes the original input so the CLI's updatedInput check passes (033).
+    expect(result).toEqual({ behavior: "allow", updatedInput: input });
     expect(emitted).toHaveLength(0);
   });
 
@@ -25,11 +27,12 @@ describe("spec-proposal policy", () => {
     const emitted: Message[] = [];
     const ctrl = createProposalController((m) => emitted.push(m), () => SPEC);
 
-    const pending = ctrl.canUseTool("Edit", {
+    const editInput = {
       file_path: "docs/spec.md",
       old_string: "line two",
       new_string: "LINE TWO (edited)",
-    });
+    };
+    const pending = ctrl.canUseTool("Edit", editInput);
 
     // A proposal is emitted immediately, before any decision.
     expect(emitted).toHaveLength(1);
@@ -45,9 +48,9 @@ describe("spec-proposal policy", () => {
     await Promise.resolve();
     expect(settled).toBe(false);
 
-    // Accept → allow.
+    // Accept → allow, echoing the held input as updatedInput (033).
     ctrl.decide(true, "");
-    await expect(pending).resolves.toEqual({ behavior: "allow" });
+    await expect(pending).resolves.toEqual({ behavior: "allow", updatedInput: editInput });
   });
 
   test("reject denies the held Edit with the message", async () => {
@@ -83,8 +86,9 @@ describe("spec-proposal policy", () => {
 
   test("allows a Bash command that only reads the spec", async () => {
     const { canUseTool } = createProposalController(() => {}, () => SPEC);
-    const result = await canUseTool("Bash", { command: "cat docs/spec.md | head -5" });
-    expect(result).toEqual({ behavior: "allow" });
+    const input = { command: "cat docs/spec.md | head -5" };
+    const result = await canUseTool("Bash", input);
+    expect(result).toEqual({ behavior: "allow", updatedInput: input });
   });
 
   test("aborting a pending proposal rejects the held call as an abort", async () => {

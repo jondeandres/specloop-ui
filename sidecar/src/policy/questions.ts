@@ -30,9 +30,16 @@ export type CanUseToolFn = (
   input: Record<string, unknown>,
 ) => Promise<PermissionResult>;
 
-/** What `canUseTool` returns: allow (optionally rewriting the input) or deny. */
+/**
+ * What `canUseTool` returns: allow or deny. `updatedInput` is REQUIRED on allow —
+ * the installed `claude` validates the host's reply against the tool's own input
+ * schema whenever `behavior === "allow"`, so a bare allow with no `updatedInput`
+ * makes the tool call fail with a schema error (task 033). Echo the original input when
+ * the policy is not rewriting it; a bare allow is deliberately a type error here.
+ * (The SDK's own `PermissionResult` marks this optional; we tighten it.)
+ */
 export type PermissionResult =
-  | { behavior: "allow"; updatedInput?: Record<string, unknown> }
+  | { behavior: "allow"; updatedInput: Record<string, unknown> }
   | { behavior: "deny"; message: string };
 
 /** One option in a question, as the host renders it. */
@@ -78,8 +85,9 @@ export function createQuestionController(emitQuestion: (message: Message) => voi
 
   const canUseTool: CanUseToolFn = async (toolName, input) => {
     if (toolName !== ASK_USER_QUESTION) {
-      // Everything else runs under the workspace's own settings (ADR-001).
-      return { behavior: "allow" };
+      // Everything else runs under the workspace's own settings (ADR-001). Echo
+      // the original input unchanged so the CLI's updatedInput check passes (033).
+      return { behavior: "allow", updatedInput: input };
     }
     const questions = extractQuestions(input);
     emitQuestion({ type: "question", payload: { questions: toProtocol(questions) } });

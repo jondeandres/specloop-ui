@@ -204,9 +204,69 @@ async function main() {
   if (specNow !== SPEC_BEFORE) fail("proposal: docs/spec.md changed despite the rejection", c.recordPath);
   console.log("smoke: C proposal — rejected; docs/spec.md unchanged");
 
+  // ── Exchange D: ACCEPT a spec edit that CREATES docs/spec.md (task 033) ──────
+  // A fresh workspace with no docs/spec.md. Accepting the proposal must leave the
+  // file written with the proposed content — the regression C005/033 targets: a
+  // bare `allow` made the Write fail the CLI's updatedInput schema check.
+  rmSync(join(cwd, "docs", "spec.md"), { force: true });
+  let createSeen = null;
+  const d = await runExchange(
+    "accept-create",
+    "There is no docs/spec.md yet. Create docs/spec.md with exactly this content and nothing else:\n" +
+      "# Spec\n\n## R1\n\nThe app greets the user.\nUse the Write tool on docs/spec.md.",
+    (env, ctx) => {
+      if (env.type !== "spec_proposal") return;
+      createSeen = env;
+      ctx.send({
+        v: PROTOCOL_VERSION,
+        id: ctx.id,
+        session: ctx.session,
+        type: "proposal_decision",
+        payload: { accept: true },
+      });
+    },
+  );
+  const dErr = d.envelopes.find((e) => e.type === "error");
+  if (dErr) fail(`accept-create turn errored: ${dErr.payload.message}`, d.recordPath);
+  if (!createSeen) fail("accept-create: the agent never proposed creating the spec", d.recordPath);
+  if (createSeen.payload.before !== "") {
+    fail("accept-create: `before` was not empty for a spec that does not exist", d.recordPath);
+  }
+  let specCreated;
+  try {
+    specCreated = readFileSync(join(cwd, "docs", "spec.md"), "utf8");
+  } catch {
+    fail("accept-create: docs/spec.md was not written after accepting (updatedInput regression)", d.recordPath);
+  }
+  if (specCreated !== createSeen.payload.after) {
+    fail("accept-create: docs/spec.md content does not match the accepted proposal", d.recordPath);
+  }
+  console.log("smoke: D accept-create — docs/spec.md written with the accepted content");
+
+  // ── Exchange E: a plain Write of a NEW non-spec file (task 033) ─────────────
+  // The non-spec Write goes through the fall-through allow; with a bare allow the
+  // CLI rejected it, so the agent could never Write any new file. It must succeed.
+  const e = await runExchange(
+    "write-nonspec",
+    "Create the file docs/design.md with exactly this content and nothing else:\n" +
+      "# Design\n\nArchitecture notes.\nUse the Write tool on docs/design.md.",
+  );
+  const eErr = e.envelopes.find((ev) => ev.type === "error");
+  if (eErr) fail(`write-nonspec turn errored: ${eErr.payload.message}`, e.recordPath);
+  let designCreated;
+  try {
+    designCreated = readFileSync(join(cwd, "docs", "design.md"), "utf8");
+  } catch {
+    fail("write-nonspec: docs/design.md was not written (updatedInput regression)", e.recordPath);
+  }
+  if (!designCreated.includes("Architecture notes.")) {
+    fail("write-nonspec: docs/design.md did not contain the written content", e.recordPath);
+  }
+  console.log("smoke: E write-nonspec — docs/design.md written by a plain Write");
+
   child.kill();
   rmSync(cwd, { recursive: true, force: true });
-  console.log("smoke: PASS — plan, answered question, rejected spec edit");
+  console.log("smoke: PASS — plan, answered question, rejected spec edit, accepted spec creation, non-spec Write");
   process.exit(0);
 }
 

@@ -23,9 +23,11 @@ describe("AskUserQuestion policy", () => {
     const emitted: Message[] = [];
     const { canUseTool } = createQuestionController((m) => emitted.push(m));
 
-    const result = await canUseTool("Edit", { file_path: "/ws/docs/spec.md" });
+    const input = { file_path: "/ws/docs/spec.md" };
+    const result = await canUseTool("Edit", input);
 
-    expect(result).toEqual({ behavior: "allow" });
+    // Allow echoes the original input so the CLI's updatedInput check passes (033).
+    expect(result).toEqual({ behavior: "allow", updatedInput: input });
     expect(emitted).toHaveLength(0);
   });
 

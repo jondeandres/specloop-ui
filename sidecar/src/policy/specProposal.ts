@@ -3,8 +3,8 @@
 // `Edit`/`Write` that targets `docs/spec.md`: it reads the current file, applies
 // the proposed change to compute the resulting text, emits a `spec_proposal`
 // with `{before, after}`, and waits for the host's accept/reject. Accept returns
-// `{ behavior: "allow" }` so the edit runs (the spec-edit skill then logs `C00N`
-// and commits); reject returns `{ behavior: "deny", message }` so the spec is
+// an allow (echoing the original input, see 033) so the edit runs (the spec-edit
+// skill then logs `C00N` and commits); reject returns a deny so the spec is
 // left unchanged and the agent is told. A `Bash` command that writes the spec
 // (e.g. `sed -i … docs/spec.md`) would bypass the diff, so it is denied outright.
 // Every other tool is allowed unchanged — the question policy and the workspace's
@@ -64,30 +64,38 @@ export function createProposalController(
   emitProposal: (message: Message) => void,
   readFile: ReadFileFn,
 ): ProposalController {
-  let pending: { resolve: (r: PermissionResult) => void; reject: (err: Error) => void } | null = null;
+  let pending:
+    | { resolve: (r: PermissionResult) => void; reject: (err: Error) => void; input: Record<string, unknown> }
+    | null = null;
 
   const canUseTool: CanUseToolFn = async (toolName, input) => {
     if (toolName === "Bash") {
       // A shell write to the spec would bypass the diff (ADR-003): deny it.
       return bashWritesSpec(input)
         ? { behavior: "deny", message: BASH_DENY_MESSAGE }
-        : { behavior: "allow" };
+        : { behavior: "allow", updatedInput: input };
     }
-    if (toolName !== "Edit" && toolName !== "Write") return { behavior: "allow" };
-    if (!targetsSpec(input)) return { behavior: "allow" };
+    if (toolName !== "Edit" && toolName !== "Write") return { behavior: "allow", updatedInput: input };
+    if (!targetsSpec(input)) return { behavior: "allow", updatedInput: input };
 
     const before = readFile(SPEC_PATH);
     const after = computeAfter(toolName, before, input);
     emitProposal({ type: "spec_proposal", payload: { path: SPEC_PATH, before, after } });
     return await new Promise<PermissionResult>((resolve, reject) => {
-      pending = { resolve, reject };
+      // Capture the held input so an accept can echo it as `updatedInput` (033):
+      // the edit runs unchanged, but the CLI's updatedInput check still passes.
+      pending = { resolve, reject, input };
     });
   };
 
   function decide(accept: boolean, message: string): void {
     const waiting = pending;
     pending = null;
-    waiting?.resolve(accept ? { behavior: "allow" } : { behavior: "deny", message: message || REJECT_MESSAGE });
+    waiting?.resolve(
+      accept
+        ? { behavior: "allow", updatedInput: waiting.input }
+        : { behavior: "deny", message: message || REJECT_MESSAGE },
+    );
   }
 
   function abort(): void {
