@@ -1,0 +1,131 @@
+{
+  "root": "tests/fixtures/workspaces/blocked",
+  "is_workspace": true,
+  "spec_markdown": "# Todo CLI — Specification\n\n> Source of truth for **what** we build. Requirement IDs are stable.\n\n## 1. Overview\n\n**Goal.** A command-line todo manager with a persistent file store.\n\n## 2. Repositories\n\n| name | url | base branch |\n|---|---|---|\n| todo-cli | https://example.com/todo-cli.git | main |\n\n**Project branch:** `todo-cli-v1`\n\n## 3. Requirements\n\n### R1 — Add and list todos\n\n**Acceptance criteria**\n- `todo add \"text\"` appends an item.\n- `todo list` prints every item.\n\n### R2 — Complete a todo\n\n**Acceptance criteria**\n- `todo done <index>` flips the item's done state.\n\n## 4. Validation\n\n`cargo test` is the regression suite.\n",
+  "design_markdown": null,
+  "spec_changes": [],
+  "tasks": [
+    {
+      "id": "001",
+      "title": "Add and list todos backed by a file store",
+      "type": "build",
+      "status": "done",
+      "covers": [
+        "R1"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [],
+      "origin": "C001",
+      "description": "Implement `todo add` and `todo list` against a JSON file store.\n",
+      "acceptance_criteria": [
+        "`todo add \"text\"` appends an item.",
+        "`todo list` prints every item."
+      ],
+      "validation": [
+        {
+          "name": "unit — store add/list",
+          "run": "cd repos/todo-cli && cargo test store"
+        }
+      ],
+      "attempts": 0,
+      "notes": []
+    },
+    {
+      "id": "002",
+      "title": "Complete a todo",
+      "type": "build",
+      "status": "blocked",
+      "covers": [
+        "R2"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [
+        "001"
+      ],
+      "origin": "C001",
+      "description": "Implement `todo done <index>` flipping the item's done state.\n",
+      "acceptance_criteria": [
+        "`todo done <index>` flips the done state and persists it."
+      ],
+      "validation": [
+        {
+          "name": "unit — done flips state",
+          "run": "cd repos/todo-cli && cargo test done"
+        }
+      ],
+      "attempts": 3,
+      "notes": [
+        {
+          "date": "2026-01-31T10:00",
+          "kind": "attempt",
+          "text": "The spec does not say whether `done` on an already-done item is an error\nor a no-op. Three attempts disagreed with the (absent) acceptance criterion.\nRaised Q001.\n"
+        }
+      ]
+    }
+  ],
+  "task_errors": [],
+  "progress": {
+    "project": "Todo CLI",
+    "updated": "2026-01-31",
+    "summary": "R1 done. Task 002 (R2 done command) is blocked on Q001 after 3 attempts.\n",
+    "current_task": null,
+    "loop": {
+      "last_signal": "BLOCKED",
+      "last_reason": "task 002 is blocked: run /specloop:unblock",
+      "last_run": "2026-01-31"
+    },
+    "open_questions": [
+      {
+        "id": "Q001",
+        "date": "2026-01-31",
+        "task": "002",
+        "kind": "spec",
+        "question": "Is `todo done <index>` on an already-done item an error or a no-op?",
+        "context": "Three attempts; the spec's R2 acceptance criteria do not cover it.",
+        "options": [
+          "error",
+          "no-op"
+        ],
+        "recommendation": "no-op",
+        "status": "open",
+        "resolution": null
+      }
+    ],
+    "pull_requests": []
+  },
+  "summary": {
+    "counts": {
+      "todo": 0,
+      "in_progress": 0,
+      "done": 1,
+      "blocked": 1,
+      "obsolete": 0,
+      "checkpoint": 0,
+      "other": 0
+    },
+    "done": 1,
+    "total": 2,
+    "current_task": null,
+    "last_signal": "BLOCKED",
+    "last_reason": "task 002 is blocked: run /specloop:unblock",
+    "open_questions": [
+      {
+        "id": "Q001",
+        "date": "2026-01-31",
+        "task": "002",
+        "kind": "spec",
+        "question": "Is `todo done <index>` on an already-done item an error or a no-op?",
+        "context": "Three attempts; the spec's R2 acceptance criteria do not cover it.",
+        "options": [
+          "error",
+          "no-op"
+        ],
+        "recommendation": "no-op",
+        "status": "open",
+        "resolution": null
+      }
+    ],
+    "unsynced_changes": 0,
+    "pull_requests": []
+  }
+}

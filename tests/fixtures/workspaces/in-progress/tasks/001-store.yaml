@@ -1,0 +1,18 @@
+id: "001"
+title: Add and list todos backed by a file store
+type: build
+status: done
+covers: [R1]
+repo: todo-cli
+depends_on: []
+origin: C001
+description: |
+  Implement `todo add` and `todo list` against a JSON file store.
+acceptance_criteria:
+  - "`todo add \"text\"` appends an item."
+  - "`todo list` prints every item with index and done state."
+validation:
+  - name: unit — store add/list
+    run: cd repos/todo-cli && cargo test store
+attempts: 0
+notes: []

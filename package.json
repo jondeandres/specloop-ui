@@ -8,18 +8,43 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "gen:types": "cargo test --manifest-path src-tauri/Cargo.toml export_bindings",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:unit": "vitest run",
+    "test:e2e": "VITE_E2E=1 pnpm build && E2E_PREBUILT=1 playwright test",
+    "test:all": "bash scripts/test-all.sh",
+    "test:smoke": "pnpm --filter sidecar build && node scripts/smoke.mjs"
   },
   "dependencies": {
+    "@fontsource/inter": "^5",
+    "@fontsource/jetbrains-mono": "^5",
+    "@radix-ui/react-alert-dialog": "^1.2.2",
+    "@radix-ui/react-dialog": "^1.3.2",
+    "@radix-ui/react-tabs": "^1.2.2",
+    "@tailwindcss/vite": "^4",
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2",
+    "cmdk": "^1.1.1",
+    "lucide-react": "^1",
+    "mermaid": "^12.4.1",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4",
+    "@playwright/test": "^1.65.2",
     "@tauri-apps/cli": "^2.1.0",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "^5.4.11",
+    "vitest": "^3.2.7"
   }
 }

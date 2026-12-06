@@ -1,0 +1,196 @@
+{
+  "root": "tests/fixtures/workspaces/tasks-rich",
+  "is_workspace": true,
+  "spec_markdown": "# Todo CLI — Specification\n\n> Source of truth for **what** we build. Requirement IDs are stable.\n\n## 1. Overview\n\n**Goal.** A command-line todo manager with a persistent file store.\n\n## 2. Repositories\n\n| name | url | base branch |\n|---|---|---|\n| todo-cli | https://example.com/todo-cli.git | main |\n\n**Project branch:** `todo-cli-v1`\n\n## 3. Requirements\n\n### R1 — Add and list todos\n\n**Acceptance criteria**\n- `todo add \"text\"` appends an item.\n- `todo list` prints every item.\n\n### R2 — Complete a todo\n\n**Acceptance criteria**\n- `todo done <index>` flips the item's done state.\n",
+  "design_markdown": null,
+  "spec_changes": [
+    {
+      "id": "C001",
+      "date": "2026-01-31",
+      "summary": "Initial specification",
+      "synced": true
+    },
+    {
+      "id": "C002",
+      "date": "2026-02-01",
+      "summary": "Add a `todo remove <index>` requirement",
+      "synced": false
+    }
+  ],
+  "tasks": [
+    {
+      "id": "001",
+      "title": "Add and list todos backed by a file store",
+      "type": "build",
+      "status": "done",
+      "covers": [
+        "R1"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [],
+      "origin": "C001",
+      "description": "Implement `todo add` and `todo list` against a JSON file store.\n",
+      "acceptance_criteria": [
+        "`todo add \"text\"` appends an item.",
+        "`todo list` prints every item."
+      ],
+      "validation": [
+        {
+          "name": "unit — store add/list",
+          "run": "cd repos/todo-cli && cargo test store"
+        }
+      ],
+      "attempts": 1,
+      "notes": [
+        {
+          "date": "2026-01-31T09:00",
+          "kind": "learning",
+          "text": "The JSON store is pretty-printed so diffs stay readable in review.\n"
+        }
+      ]
+    },
+    {
+      "id": "002",
+      "title": "Complete a todo",
+      "type": "build",
+      "status": "in_progress",
+      "covers": [
+        "R2"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [
+        "001"
+      ],
+      "origin": "C001",
+      "description": "Implement `todo done <index>` flipping the item's done state.\n",
+      "acceptance_criteria": [
+        "`todo done <index>` flips the done state and persists it."
+      ],
+      "validation": [
+        {
+          "name": "unit — done flips state",
+          "run": "cd repos/todo-cli && cargo test done"
+        }
+      ],
+      "attempts": 0,
+      "notes": []
+    },
+    {
+      "id": "003",
+      "title": "Remove a todo",
+      "type": "build",
+      "status": "todo",
+      "covers": [
+        "R2"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [
+        "002"
+      ],
+      "origin": "C002",
+      "description": "Implement `todo remove <index>` deleting the item at that index.\n",
+      "acceptance_criteria": [
+        "`todo remove <index>` deletes the item and persists it."
+      ],
+      "validation": [
+        {
+          "name": "unit — remove deletes item",
+          "run": "cd repos/todo-cli && cargo test remove"
+        }
+      ],
+      "attempts": 0,
+      "notes": []
+    },
+    {
+      "id": "004",
+      "title": "Clear all completed todos",
+      "type": "build",
+      "status": "blocked",
+      "covers": [
+        "R2"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [
+        "002"
+      ],
+      "origin": "C001",
+      "description": "Implement `todo clear` removing every completed item.\n",
+      "acceptance_criteria": [
+        "`todo clear` removes every done item and keeps the rest."
+      ],
+      "validation": [
+        {
+          "name": "unit — clear keeps open items",
+          "run": "cd repos/todo-cli && cargo test clear"
+        }
+      ],
+      "attempts": 3,
+      "notes": [
+        {
+          "date": "2026-01-31T11:00",
+          "kind": "attempt",
+          "text": "The spec does not say whether `clear` on an empty list is an error or a\nno-op. Raised an open question; blocked pending a decision.\n"
+        }
+      ]
+    },
+    {
+      "id": "005",
+      "title": "Design review — storage format",
+      "type": "checkpoint",
+      "status": "checkpoint",
+      "covers": [],
+      "repo": "todo-cli",
+      "depends_on": [
+        "001"
+      ],
+      "origin": "C001",
+      "description": "Pause for a design review of the on-disk storage format before building more\ncommands on top of it.\n",
+      "acceptance_criteria": [],
+      "validation": [],
+      "attempts": 0,
+      "notes": []
+    },
+    {
+      "id": "006",
+      "title": "Import todos from the legacy format",
+      "type": "build",
+      "status": "obsolete",
+      "covers": [
+        "R1"
+      ],
+      "repo": "todo-cli",
+      "depends_on": [
+        "001"
+      ],
+      "origin": "C001",
+      "description": "Import items from the pre-1.0 plain-text store. Dropped — no users on the old\nformat.\n",
+      "acceptance_criteria": [
+        "`todo import <file>` reads the legacy format."
+      ],
+      "validation": [],
+      "attempts": 0,
+      "notes": []
+    }
+  ],
+  "task_errors": [],
+  "progress": null,
+  "summary": {
+    "counts": {
+      "todo": 1,
+      "in_progress": 1,
+      "done": 1,
+      "blocked": 1,
+      "obsolete": 1,
+      "checkpoint": 1,
+      "other": 0
+    },
+    "done": 1,
+    "total": 5,
+    "current_task": null,
+    "last_signal": null,
+    "last_reason": null,
+    "open_questions": [],
+    "unsynced_changes": 1,
+    "pull_requests": []
+  }
+}

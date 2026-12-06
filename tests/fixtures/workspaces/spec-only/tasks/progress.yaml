@@ -1,0 +1,15 @@
+# Project memory. Read at the start of every session. Keep it short and true.
+project: "Todo CLI"
+updated: 2026-01-31
+summary: |
+  Spec written (R1, R2). Tasks not generated yet; run /specloop:tasks-sync.
+current_task: null
+loop:
+  last_signal: null
+  last_reason: null
+  last_run: null
+log: []
+decisions: []
+learnings: []
+open_questions: []
+pull_requests: []

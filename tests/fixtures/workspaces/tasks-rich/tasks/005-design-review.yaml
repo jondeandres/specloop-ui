@@ -1,0 +1,15 @@
+id: "005"
+title: Design review — storage format
+type: checkpoint
+status: checkpoint
+covers: []
+repo: todo-cli
+depends_on: ["001"]
+origin: C001
+description: |
+  Pause for a design review of the on-disk storage format before building more
+  commands on top of it.
+acceptance_criteria: []
+validation: []
+attempts: 0
+notes: []

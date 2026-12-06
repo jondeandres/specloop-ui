@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","session_id":"iter-1"}
+{"type":"assistant","session_id":"iter-1","message":{"role":"assistant","content":[{"type":"text","text":"Picking the next task: 010."}]}}
+{"type":"assistant","session_id":"iter-1","message":{"role":"assistant","content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/foo.ts"}}]}}
+{"type":"user","session_id":"iter-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+{"type":"assistant","session_id":"iter-1","message":{"role":"assistant","content":[{"type":"tool_use","name":"Agent","input":{"subagent_type":"specloop:validator"}}]}}
+{"type":"assistant","session_id":"iter-1","message":{"role":"assistant","content":[{"type":"text","text":"Validator PASS. Committed and wrote CONTINUE."}]}}
+{"type":"result","subtype":"success","session_id":"iter-1","result":"Task 010 done; signal CONTINUE."}

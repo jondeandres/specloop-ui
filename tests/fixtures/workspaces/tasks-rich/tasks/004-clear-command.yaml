@@ -1,0 +1,22 @@
+id: "004"
+title: Clear all completed todos
+type: build
+status: blocked
+covers: [R2]
+repo: todo-cli
+depends_on: ["002"]
+origin: C001
+description: |
+  Implement `todo clear` removing every completed item.
+acceptance_criteria:
+  - "`todo clear` removes every done item and keeps the rest."
+validation:
+  - name: unit — clear keeps open items
+    run: cd repos/todo-cli && cargo test clear
+attempts: 3
+notes:
+  - date: 2026-01-31T11:00
+    kind: attempt
+    text: |
+      The spec does not say whether `clear` on an empty list is an error or a
+      no-op. Raised an open question; blocked pending a decision.

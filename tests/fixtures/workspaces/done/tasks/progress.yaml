@@ -1,0 +1,30 @@
+# Project memory. Read at the start of every session. Keep it short and true.
+project: "Todo CLI"
+updated: 2026-02-01
+summary: |
+  All tasks done (R1, R2). Finalized; PR open.
+current_task: null
+loop:
+  last_signal: DONE
+  last_reason: "all tasks done; finalized"
+  last_run: 2026-02-01
+log:
+  - date: 2026-01-31
+    task: "001"
+    outcome: done
+    note: Store + add/list. Validator PASS.
+  - date: 2026-02-01
+    task: "002"
+    outcome: done
+    note: Done command. Validator PASS.
+  - date: 2026-02-01
+    task: null
+    outcome: finalized
+    note: Pushed todo-cli-v1 and opened the PR.
+decisions: []
+learnings: []
+open_questions: []
+pull_requests:
+  - repo: todo-cli
+    url: https://example.com/todo-cli/pull/1
+    opened: 2026-02-01

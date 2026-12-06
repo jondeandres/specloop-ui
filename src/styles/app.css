@@ -1,0 +1,588 @@
+/* App stylesheet (ADR-009).
+   Order matters:
+   1. tokens.css is imported UNLAYERED so its :root / :root[data-theme="dark"]
+      variables win over anything Tailwind emits and are the one source of truth.
+   2. Tailwind v4 is pulled in, then its default colour palette is removed
+      (--color-*: initial) so no off-token colour can be written with a utility.
+   3. @theme inline maps every design token to a Tailwind utility namespace, so
+      utilities (bg-bg, text-text-2, border-border, rounded-md, …) resolve to the
+      token CSS variables and therefore re-theme automatically with data-theme.
+   4. Bundled fonts (Inter, JetBrains Mono) load from local woff2 assets, so the
+      app needs no network for its typography (R12). */
+
+@import "./tokens.css";
+@import "tailwindcss";
+
+/* Bundled fonts — 400/500/600, the weights the type scale uses. The @fontsource
+   stylesheets @font-face the local woff2 files, which Vite fingerprints and
+   copies into the bundle; nothing is fetched from a CDN. */
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+
+/* Drop Tailwind's entire default colour palette: off-token colours cannot be
+   produced by a utility, which is what the raw-colour scan enforces in code. */
+@theme {
+  --color-*: initial;
+}
+
+/* Map the design tokens onto Tailwind's namespaces with `inline` so utilities
+   emit `var(--token)` directly (not a resolved value) and follow data-theme. */
+@theme inline {
+  /* Surfaces */
+  --color-bg: var(--bg);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-bg-muted: var(--bg-muted);
+  --color-bg-raised: var(--bg-raised);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+
+  /* Text */
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+
+  /* Accent */
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-subtle: var(--accent-subtle);
+  --color-focus: var(--focus);
+
+  /* Status foregrounds and tints */
+  --color-st-todo: var(--st-todo);
+  --color-st-todo-bg: var(--st-todo-bg);
+  --color-st-progress: var(--st-progress);
+  --color-st-progress-bg: var(--st-progress-bg);
+  --color-st-done: var(--st-done);
+  --color-st-done-bg: var(--st-done-bg);
+  --color-st-blocked: var(--st-blocked);
+  --color-st-blocked-bg: var(--st-blocked-bg);
+  --color-st-waiting: var(--st-waiting);
+  --color-st-waiting-bg: var(--st-waiting-bg);
+  --color-st-checkpoint: var(--st-checkpoint);
+  --color-st-checkpoint-bg: var(--st-checkpoint-bg);
+  --color-st-obsolete: var(--st-obsolete);
+  --color-st-obsolete-bg: var(--st-obsolete-bg);
+
+  /* Diff + comment highlight */
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-del: var(--diff-del);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-mark: var(--mark);
+  --color-mark-active: var(--mark-active);
+
+  /* Type */
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --text-xs: var(--fs-xs);
+  --text-sm: var(--fs-sm);
+  --text-md: var(--fs-md);
+  --text-lg: var(--fs-lg);
+  --text-xl: var(--fs-xl);
+  --text-2xl: var(--fs-2xl);
+
+  /* Spacing (4px grid) */
+  --spacing-1: var(--sp-1);
+  --spacing-2: var(--sp-2);
+  --spacing-3: var(--sp-3);
+  --spacing-4: var(--sp-4);
+  --spacing-5: var(--sp-5);
+  --spacing-6: var(--sp-6);
+  --spacing-8: var(--sp-8);
+  --spacing-10: var(--sp-10);
+
+  /* Radius */
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
+
+  /* Elevation */
+  --shadow-sm: var(--shadow-sm);
+  --shadow-pop: var(--shadow-pop);
+}
+
+/* App baseline: the body uses the design font and surface colours so the whole
+   window inherits the theme. */
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+}
+
+/* A visible focus ring on every keyboard-focused control (R12). */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* Shared controls (prototype `.btn`, `.input`), all token-driven so the
+   raw-colour scan stays happy and they re-theme with data-theme. Reused across
+   the home, dialogs, the project header and settings. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: var(--r-md);
+  padding: 5px 10px;
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--bg-muted);
+}
+.btn[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-pri {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: var(--fw-semibold);
+}
+.btn-pri:hover {
+  background: var(--accent-hover);
+}
+.btn-dan {
+  color: var(--st-blocked);
+}
+.btn-ghost {
+  border-color: transparent;
+  box-shadow: none;
+  background: none;
+}
+.btn-ghost:hover {
+  background: var(--bg-muted);
+}
+
+.input {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  padding: 7px 10px;
+  font-size: var(--fs-md);
+  width: 100%;
+}
+
+/* Plan chat (R2, prototype S2). The streaming caret and busy spinner; both are
+   token-driven and animate only when the user has not asked to reduce motion. */
+.caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  background: var(--text);
+  vertical-align: -2px;
+  margin-left: 2px;
+}
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+}
+@keyframes specloop-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes specloop-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .caret {
+    animation: specloop-blink 1s steps(2) infinite;
+  }
+  .spinner {
+    animation: specloop-spin 1s linear infinite;
+  }
+}
+
+/* Spec viewer (R3, prototype S3): a reading column beside the 300px comment
+   margin, and the rendered-markdown (`.doc`) typography. All token-driven so the
+   raw-colour scan stays happy and it re-themes with data-theme. */
+.spec {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--sidepanel-w);
+  height: 100%;
+  min-height: 0; /* clip to the grid cell so the absolute tray stays in view */
+  overflow: hidden; /* the .doc column scrolls internally, not the whole grid */
+  position: relative; /* anchors the S3 selection popover and the comment tray */
+}
+.doc {
+  overflow: auto;
+  padding: var(--sp-6) var(--sp-10) 80px;
+  font-size: var(--fs-md);
+  line-height: 1.65;
+  color: var(--text);
+}
+.doc > :first-child {
+  margin-top: 0;
+}
+/* Inline rendered markdown (chat bubbles S2, task fields S6): same typography as
+   the spec column but no scroll container, padding or fixed height — it flows in
+   its parent. `compact` also trims the trailing margin. */
+.doc-inline {
+  overflow: visible;
+  padding: 0;
+  height: auto;
+  font-size: var(--fs-md);
+  line-height: 1.6;
+}
+.doc-inline p,
+.doc-inline li {
+  max-width: none;
+}
+.doc-inline pre {
+  max-width: none;
+}
+.doc-compact > :last-child {
+  margin-bottom: 0;
+}
+.doc h1 {
+  font-size: var(--fs-2xl);
+  margin: 0 0 var(--sp-3);
+  letter-spacing: -0.02em;
+  font-weight: var(--fw-semibold);
+}
+.doc h2 {
+  font-size: var(--fs-xl);
+  margin: var(--sp-6) 0 var(--sp-2);
+  letter-spacing: -0.01em;
+  font-weight: var(--fw-semibold);
+}
+.doc h3 {
+  font-size: var(--fs-lg);
+  margin: var(--sp-5) 0 6px;
+  font-weight: var(--fw-semibold);
+}
+.doc p,
+.doc li {
+  max-width: 68ch;
+}
+.doc p {
+  margin: var(--sp-2) 0;
+}
+.doc ul,
+.doc ol {
+  padding-left: var(--sp-5);
+  margin: var(--sp-2) 0;
+}
+/* Tailwind's preflight resets list-style to none; restore markers so rendered
+   spec/task lists show bullets and numbers (S3). */
+.doc ul {
+  list-style: disc outside;
+}
+.doc ol {
+  list-style: decimal outside;
+}
+.doc li {
+  margin: 2px 0;
+  display: list-item;
+}
+.doc a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.doc blockquote {
+  margin: var(--sp-3) 0;
+  padding-left: var(--sp-3);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-2);
+}
+.doc code {
+  background: var(--bg-muted);
+  border-radius: var(--r-sm);
+  padding: 1px 4px;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+.doc pre {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--sp-3);
+  overflow: auto;
+  margin: var(--sp-3) 0;
+  max-width: 68ch;
+}
+.doc pre code {
+  background: none;
+  padding: 0;
+}
+.doc table {
+  border-collapse: collapse;
+  margin: var(--sp-3) 0;
+  font-size: var(--fs-sm);
+}
+.doc th,
+.doc td {
+  border: 1px solid var(--border);
+  padding: 6px var(--sp-3);
+  text-align: left;
+}
+.doc th {
+  background: var(--bg-subtle);
+  font-weight: var(--fw-semibold);
+}
+.doc hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: var(--sp-5) 0;
+}
+
+/* S5 architecture (R5): the design doc scrolls; Mermaid blocks are framed panels
+   that scroll sideways, and a failed block shows a red error header + its source.
+   Token-only (raw-colour scan covers src/). */
+.arch {
+  height: 100%;
+  overflow: auto;
+  padding: var(--sp-6) var(--sp-8) var(--sp-8);
+}
+.arch-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--sp-2);
+}
+.mer {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-4);
+  background: var(--bg-subtle);
+  overflow-x: auto;
+  margin: var(--sp-3) 0;
+}
+/* One full-width panel (prototype S5): the diagram fills the content width and
+   scrolls sideways only when it can't shrink further. */
+.mer svg {
+  display: block;
+  width: 100%;
+  max-width: none;
+  height: auto;
+}
+/* Flat boxes (prototype S5): token fills/strokes so nodes read on either theme
+   instead of Mermaid's own palette. Scoped to .mer so nothing else is touched. */
+.mer svg .node rect,
+.mer svg .node polygon,
+.mer svg .node circle,
+.mer svg .cluster rect {
+  fill: var(--bg);
+  stroke: var(--border-strong);
+}
+.mer svg .nodeLabel,
+.mer svg .edgeLabel,
+.mer svg text {
+  fill: var(--text);
+  color: var(--text);
+}
+.mer svg .edgeLabel {
+  background: var(--bg-subtle);
+}
+.mer svg .edgePath .path,
+.mer svg .flowchart-link {
+  stroke: var(--text-3);
+}
+.merr {
+  border: 1px solid var(--st-blocked);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  margin: var(--sp-3) 0;
+}
+.merr .eh {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: var(--st-blocked-bg);
+  color: var(--st-blocked);
+  padding: 8px var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+/* One-line header (prototype S5): clamp a long parser message; the full source
+   below carries the detail. */
+.merr .eh-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merr-src {
+  margin: 0;
+  padding: var(--sp-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre;
+  overflow-x: auto;
+  background: var(--bg-subtle);
+}
+.margin {
+  border-left: 1px solid var(--border);
+  background: var(--bg-subtle);
+  overflow: auto;
+  padding: var(--sp-3);
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+/* S3 comments: highlighted spans in the doc, the selection popover, and the
+   margin cards. Token-only (raw-colour scan covers src/). */
+.doc mark {
+  background: var(--mark);
+  color: inherit;
+  border-bottom: 2px solid color-mix(in srgb, var(--st-waiting) 60%, transparent);
+  padding: 0 1px;
+  cursor: pointer;
+}
+.doc mark.on {
+  background: var(--mark-active);
+}
+.pop {
+  display: flex;
+  gap: var(--sp-1);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+  padding: var(--sp-1);
+  z-index: 5;
+}
+.cm {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 10px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.cm.on {
+  border-color: var(--st-waiting);
+  box-shadow: var(--shadow-sm);
+}
+.cm q {
+  display: block;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  border-left: 2px solid var(--border-strong);
+  padding-left: 6px;
+  margin-bottom: 6px;
+  quotes: none;
+}
+.cm .ft {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.cm .ft .sp {
+  flex: 1;
+}
+.cm.det {
+  border-style: dashed;
+}
+.cm .det-pill {
+  margin-bottom: 6px;
+}
+.cm textarea {
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+}
+.pop[data-pos] {
+  position: absolute;
+}
+
+/* S3 send-comments tray: a floating bar over the doc column that counts the open
+   comments and sends them (all or a chosen subset) to the Plan chat. Token-only. */
+.tray {
+  position: absolute;
+  left: var(--sp-4);
+  right: calc(var(--sidepanel-w) + var(--sp-4));
+  bottom: var(--sp-3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  padding: var(--sp-2) 10px;
+  z-index: 4;
+}
+.tray p {
+  margin: 0;
+  flex: 1;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.tray-count {
+  border-radius: var(--r-sm);
+  padding: 2px 7px;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  background: var(--st-waiting-bg);
+  color: var(--st-waiting);
+}
+.cm-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+/* S3 (and S2) empty state: a centred invitation into the chat. */
+.empty {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  height: 100%;
+  padding: var(--sp-10);
+  color: var(--text-2);
+}
+.empty h3 {
+  color: var(--text);
+  font-size: var(--fs-lg);
+  margin: var(--sp-3) 0 var(--sp-1);
+  font-weight: var(--fw-semibold);
+}
+.empty p {
+  margin: 0 0 var(--sp-4);
+  max-width: 380px;
+}
+.empty .ico {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-lg);
+  background: var(--bg-muted);
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  margin: auto;
+}
+.empty .btn {
+  margin: auto;
+}

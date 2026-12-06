@@ -1,0 +1,41 @@
+{
+  "root": "tests/fixtures/workspaces/empty",
+  "is_workspace": true,
+  "spec_markdown": null,
+  "design_markdown": null,
+  "spec_changes": [],
+  "tasks": [],
+  "task_errors": [],
+  "progress": {
+    "project": "Empty Workspace",
+    "updated": null,
+    "summary": "Not started.\n",
+    "current_task": null,
+    "loop": {
+      "last_signal": null,
+      "last_reason": null,
+      "last_run": null
+    },
+    "open_questions": [],
+    "pull_requests": []
+  },
+  "summary": {
+    "counts": {
+      "todo": 0,
+      "in_progress": 0,
+      "done": 0,
+      "blocked": 0,
+      "obsolete": 0,
+      "checkpoint": 0,
+      "other": 0
+    },
+    "done": 0,
+    "total": 0,
+    "current_task": null,
+    "last_signal": null,
+    "last_reason": null,
+    "open_questions": [],
+    "unsynced_changes": 0,
+    "pull_requests": []
+  }
+}

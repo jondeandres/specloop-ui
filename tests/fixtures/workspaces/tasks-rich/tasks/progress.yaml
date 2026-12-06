@@ -1,0 +1,17 @@
+# Project memory. Read at the start of every session.
+project: "Todo CLI"
+updated: 2026-02-01
+summary: |
+  Add/list done; complete in progress; clear blocked on an open question.
+current_task: "002"
+loop:
+  last_signal: BLOCKED
+  last_reason: "task 004 is blocked on an open question"
+  last_run: 2026-02-01
+open_questions:
+  - id: Q001
+    kind: blocker
+    date: 2026-01-31
+    context: "`todo clear` on an empty list — error or no-op?"
+    recommendation: "no-op"
+pull_requests: []
