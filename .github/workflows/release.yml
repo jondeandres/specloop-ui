@@ -22,7 +22,7 @@ concurrency:
 jobs:
   release:
     name: Build and publish
-    runs-on: macos-14 # Apple Silicon
+    runs-on: macos-latest # Apple Silicon; pinned images get retired (macos-14 was)
     timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
