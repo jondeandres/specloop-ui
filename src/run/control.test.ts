@@ -40,6 +40,19 @@ describe("runControl (R7, prototype S7a)", () => {
     expect(c.reason).toMatch(/already running .*4321/i);
   });
 
+  it("disables Resume while open questions remain (R9, S7d)", () => {
+    const c = runControl({ ...base, lastSignal: "BLOCKED", openQuestions: 1 });
+    expect(c.kind).toBe("resume");
+    expect(c.enabled).toBe(false);
+    expect(c.reason).toMatch(/resolve the 1 open question/i);
+  });
+
+  it("re-enables Resume once the open questions are resolved (R9)", () => {
+    const c = runControl({ ...base, lastSignal: "BLOCKED", openQuestions: 0 });
+    expect(c.enabled).toBe(true);
+    expect(c.reason).toBeNull();
+  });
+
   it("disables when all tasks are done", () => {
     const c = runControl({ ...base, done: 10, total: 10 });
     expect(c.enabled).toBe(false);

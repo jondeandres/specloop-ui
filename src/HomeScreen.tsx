@@ -56,6 +56,7 @@ const HOME_STATUS_LABEL: Record<ProjectState, string | undefined> = {
  */
 export default function HomeScreen({
   projects,
+  waiting = {},
   error,
   onOpenProject,
   onNew,
@@ -64,6 +65,8 @@ export default function HomeScreen({
   onRequestRemove,
 }: {
   projects: ProjectEntry[];
+  /** Projects waiting on the user (R9, S7c): path → pending question count. */
+  waiting?: Record<string, number>;
   error: string | null;
   onOpenProject: (project: ProjectEntry) => void;
   onNew: () => void;
@@ -117,6 +120,7 @@ export default function HomeScreen({
         ) : (
           <ProjectsTable
             projects={projects}
+            waiting={waiting}
             onOpenProject={onOpenProject}
             onRequestRemove={onRequestRemove}
           />
@@ -129,10 +133,12 @@ export default function HomeScreen({
 /** The home table (prototype `.ptable`). */
 function ProjectsTable({
   projects,
+  waiting,
   onOpenProject,
   onRequestRemove,
 }: {
   projects: ProjectEntry[];
+  waiting: Record<string, number>;
   onOpenProject: (project: ProjectEntry) => void;
   onRequestRemove: (project: ProjectEntry) => void;
 }) {
@@ -157,11 +163,21 @@ function ProjectsTable({
       </thead>
       <tbody>
         {projects.map((p) => {
-          const state = projectStateForSignal(p.loop_signal, { done: p.done, total: p.total });
+          // A pending run question flags the project as waiting (R9, S7c),
+          // overriding the persisted loop state.
+          const pending = waiting[p.path] ?? 0;
+          const state = pending
+            ? "waiting"
+            : projectStateForSignal(p.loop_signal, { done: p.done, total: p.total });
           const key = statusKeyForProjectState(state);
           const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
           return (
-            <tr key={p.path} data-testid="project-row" className="hover:[&>td]:bg-bg-subtle">
+            <tr
+              key={p.path}
+              data-testid="project-row"
+              data-waiting={pending ? "true" : undefined}
+              className="hover:[&>td]:bg-bg-subtle"
+            >
               <td className="border-b border-border p-2.5 align-middle">
                 <button
                   type="button"
@@ -177,7 +193,11 @@ function ProjectsTable({
               </td>
               <td className="border-b border-border p-2.5 align-middle">
                 <StatusPill status={key} label={HOME_STATUS_LABEL[state]} />
-                <div className="mt-0.5 text-xs text-text-3">{p.status_line}</div>
+                <div className="mt-0.5 text-xs text-text-3">
+                  {pending
+                    ? `${pending} question${pending === 1 ? "" : "s"} waiting`
+                    : p.status_line}
+                </div>
               </td>
               <td className="w-[22%] border-b border-border p-2.5 align-middle">
                 <div className="h-1.5 overflow-hidden rounded-[3px] bg-bg-muted">

@@ -39,6 +39,12 @@ export interface RunControlInput {
   lastSignal: LoopSignal | null;
   /** The PID of a live *external* loop holding `files/loop.pid` (a CLI loop). */
   externalLockHolder: number | null;
+  /**
+   * Unresolved open questions in `tasks/progress.yaml` (R9). While any remain,
+   * Resume is blocked — resuming would hit the same blocker; the user resolves
+   * them (prototype S7d "Resolve") first. Defaults to 0 (nothing to resolve).
+   */
+  openQuestions?: number;
 }
 
 /**
@@ -49,6 +55,7 @@ export interface RunControlInput {
  */
 export function runControl(input: RunControlInput): RunControl {
   const { done, total, unsyncedChanges, lastSignal, externalLockHolder } = input;
+  const openQuestions = input.openQuestions ?? 0;
 
   // Resume once any task is done or a run left work in progress; else Start.
   const started = done > 0 || lastSignal !== null;
@@ -72,6 +79,14 @@ export function runControl(input: RunControlInput): RunControl {
       label,
       enabled: false,
       reason: `A loop is already running (PID ${externalLockHolder}).`,
+    };
+  }
+  if (openQuestions > 0) {
+    return {
+      kind,
+      label,
+      enabled: false,
+      reason: `Resolve the ${openQuestions} open question${openQuestions === 1 ? "" : "s"} first.`,
     };
   }
   if (done >= total) {

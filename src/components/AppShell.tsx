@@ -26,6 +26,7 @@ const THEME_ICON: Record<Theme, typeof Sun> = { light: Sun, dark: Moon, system: 
  */
 export default function AppShell({
   projects,
+  waiting = {},
   selection,
   onHome,
   onOpenProject,
@@ -35,6 +36,8 @@ export default function AppShell({
   main,
 }: {
   projects: ProjectEntry[];
+  /** Projects waiting on the user (R9, S7c): path → pending question count. */
+  waiting?: Record<string, number>;
   selection: RailSelection;
   onHome: () => void;
   onOpenProject: (project: ProjectEntry) => void;
@@ -88,24 +91,38 @@ export default function AppShell({
 
         {projects.map((p) => {
           const current = selection.kind === "project" && selection.path === p.path;
+          // A pending run question overrides the persisted status: the dot shows
+          // the waiting state and a question-count badge replaces done/total.
+          const pending = waiting[p.path] ?? 0;
+          const state = pending
+            ? "waiting"
+            : projectStateForSignal(p.loop_signal, { done: p.done, total: p.total });
           return (
             <button
               key={p.path}
               type="button"
               data-testid="project-rail-item"
+              data-waiting={pending ? "true" : undefined}
               onClick={() => onOpenProject(p)}
               aria-current={current ? "true" : undefined}
-              title={p.status_line}
+              title={pending ? "Waiting for you" : p.status_line}
               className={railItemClass(current)}
             >
-              <StatusDot
-                state={projectStateForSignal(p.loop_signal, { done: p.done, total: p.total })}
-                label={p.status_line}
-              />
+              <StatusDot state={state} label={pending ? "Waiting for you" : p.status_line} />
               <span className="flex-1 truncate text-left">{p.name}</span>
-              <span className="text-xs text-text-3 tabular-nums">
-                {p.total ? `${p.done}/${p.total}` : "—"}
-              </span>
+              {pending ? (
+                <span
+                  data-testid="rail-question-badge"
+                  aria-label={`${pending} question${pending === 1 ? "" : "s"} waiting`}
+                  className="rounded-full bg-st-waiting-bg px-1.5 text-xs font-medium text-st-waiting tabular-nums"
+                >
+                  {pending}
+                </span>
+              ) : (
+                <span className="text-xs text-text-3 tabular-nums">
+                  {p.total ? `${p.done}/${p.total}` : "—"}
+                </span>
+              )}
             </button>
           );
         })}

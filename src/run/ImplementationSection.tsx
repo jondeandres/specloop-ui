@@ -1,5 +1,7 @@
 import {
   ChevronRight,
+  CircleHelp,
+  CornerDownRight,
   FileEdit,
   GitCommit,
   MessageSquare,
@@ -10,11 +12,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import AgentQuestion from "../components/AgentQuestion";
 import { StatusIcon } from "../components/status/StatusPill";
 import { statusKeyForTask } from "../components/status/statusMap";
 import { runBanner } from "./control";
 import type { FeedEntry } from "../ipc/client";
 import type { Task } from "../ipc/types/Task";
+import type { OpenQuestion } from "../ipc/types/OpenQuestion";
+import type { LoopSignal } from "../ipc/types/LoopSignal";
 import type { StatusKey } from "../components/status/statusMap";
 import type { RunState } from "./useRun";
 
@@ -33,13 +38,15 @@ const BANNER_BG: Record<StatusKey, string> = {
 };
 
 /** The icon for each feed-entry kind (prototype S7b). */
-const KIND_ICON: Record<FeedEntry["kind"], LucideIcon> = {
+const KIND_ICON: Record<string, LucideIcon> = {
   edit: FileEdit,
   run: Terminal,
   validator: ShieldCheck,
   commit: GitCommit,
   status: MessageSquare,
   say: MessageSquare,
+  question: CircleHelp,
+  answer: CornerDownRight,
   tool: Wrench,
 };
 
@@ -138,25 +145,55 @@ function groupFeed(feed: FeedEntry[]): FeedGroup[] {
 }
 
 /**
- * The Implementation section body (R7/R8). Run *control* lives in the header
+ * The Implementation section body (R7/R8/R9). Run *control* lives in the header
  * (RunControlHeader). This renders the end-of-run banner (prototype S7d/S7e
  * `loop-stopped`, coloured per signal), the current-task strip (prototype S7b
- * `current-task`) and the condensed activity feed (`activity-feed`), grouped by
- * task with earlier groups collapsed to a one-line summary. The feed is loaded
- * from SQLite on open and appended live as a run streams (R8).
+ * `current-task`), the condensed activity feed (`activity-feed`, grouped by task
+ * with earlier groups collapsed), and the R9 question surfaces:
+ *   - a live mid-run `AskUserQuestion` pinned at the bottom of the feed column
+ *     (prototype S7c); answering it continues the run, and the Q/A land in the
+ *     feed (the sidecar emits them as `question`/`answer` feed entries);
+ *   - after BLOCKED / NEEDS_HUMAN, the open questions from `tasks/progress.yaml`
+ *     as cards with a "Resolve" button that starts an unblock session (S7d).
+ * The feed is loaded from SQLite on open and appended live as a run streams (R8).
  */
 export default function ImplementationSection({
   state,
   tasks,
+  openQuestions = [],
+  lastSignal = null,
+  onAnswer,
+  onResolve,
 }: {
   state: RunState;
   tasks: Task[];
+  /** Open questions from `tasks/progress.yaml` (R9, S7d), unresolved only. */
+  openQuestions?: OpenQuestion[];
+  /** The persisted last loop signal from `progress.yaml`, for the Resolve gate. */
+  lastSignal?: LoopSignal | null;
+  /** Answer a live mid-run question (R9, S7c). */
+  onAnswer?: (id: string, answers: Record<string, string>) => void;
+  /** Start an unblock session to resolve the open questions (R9, S7d). */
+  onResolve?: () => void;
 }) {
   const banner = state.ended ? runBanner(state.ended) : null;
   const groups = groupFeed(state.feed);
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const current = state.currentTask ? byId.get(state.currentTask) : undefined;
   const hasFeed = state.feed.length > 0;
+  const q = state.runQuestion;
+  // Offer "Resolve" once a run left the project blocked / needing a human and
+  // there are recorded open questions — but not while a run (or an unblock
+  // session) is in flight. The last signal is carried by the end banner.
+  const active = state.phase === "running" || state.phase === "waiting";
+  // The blocked state comes from this run's end banner if it just ended, else
+  // from the persisted last signal in progress.yaml (so re-opening a blocked
+  // project still shows the open questions and Resolve, prototype S7d).
+  const blockedSignal = state.ended?.signal ?? lastSignal;
+  const canResolve =
+    !active &&
+    openQuestions.length > 0 &&
+    (blockedSignal === "BLOCKED" || blockedSignal === "NEEDS_HUMAN");
 
   return (
     <div className="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
@@ -189,7 +226,7 @@ export default function ImplementationSection({
             </h3>
             <small className="text-text-3">
               {state.phase === "waiting"
-                ? "Waiting"
+                ? "Waiting for you"
                 : state.phase === "running"
                   ? `Iteration ${state.iteration ?? 1}`
                   : "Last run"}
@@ -201,38 +238,138 @@ export default function ImplementationSection({
         <div />
       )}
 
-      {hasFeed ? (
-        <div data-testid="activity-feed" tabIndex={0} className="overflow-auto px-5 pb-5 pt-2">
-          {groups.map((g, i) => {
-            const task = byId.get(g.taskId);
-            const statusKey: StatusKey = task ? statusKeyForTask(task.status) : "in_progress";
-            // The last group is the live/current one; earlier groups collapse.
-            const expanded = i === groups.length - 1;
+      {/* The feed column: the activity feed (or empty state), then the pinned
+          question / open-questions area at the bottom (prototype S7c/S7d). */}
+      <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">
+        {hasFeed ? (
+          <div data-testid="activity-feed" tabIndex={0} className="overflow-auto px-5 pb-5 pt-2">
+            {groups.map((g, i) => {
+              const task = byId.get(g.taskId);
+              const statusKey: StatusKey = task ? statusKeyForTask(task.status) : "in_progress";
+              // The last group is the live/current one; earlier groups collapse.
+              const expanded = i === groups.length - 1;
+              return (
+                <Group
+                  key={g.key}
+                  taskId={g.taskId}
+                  title={task?.title ?? "Task"}
+                  statusKey={statusKey}
+                  entries={g.entries}
+                  expanded={expanded}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <div className="grid place-items-center p-10 text-center text-text-3">
+            <div className="max-w-sm">
+              <div className="mx-auto mb-3 grid size-10 place-items-center rounded-full bg-bg-2 text-text-2">
+                <Play size={18} aria-hidden="true" />
+              </div>
+              <p className="m-0">
+                Start runs the loop from the project header: one task per iteration, each validated
+                by an independent agent. The activity feed appears here.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* A live mid-run question, pinned at the bottom of the feed (S7c). */}
+        {q ? (
+          <div data-testid="run-question" className="border-t border-border bg-bg-subtle p-4">
+            <AgentQuestion questions={q.questions} onAnswer={(answers) => onAnswer?.(q.id, answers)} />
+          </div>
+        ) : canResolve ? (
+          <OpenQuestions questions={openQuestions} resolving={state.resolving} onResolve={onResolve} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The open questions from `tasks/progress.yaml` after a BLOCKED / NEEDS_HUMAN run
+ * (prototype S7d): each as a card with its id, kind, task, question, context and
+ * plain options with the recommendation marked. "Resolve" runs `/specloop:unblock`
+ * so the user answers them in the same bottom area (its questions arrive as S7c
+ * cards). While the unblock session runs, the button reads "Resolving…".
+ */
+function OpenQuestions({
+  questions,
+  resolving,
+  onResolve,
+}: {
+  questions: OpenQuestion[];
+  resolving: boolean;
+  onResolve?: () => void;
+}) {
+  return (
+    <div data-testid="open-questions" className="border-t border-border bg-bg-subtle p-4">
+      <div className="mb-2.5 flex items-center gap-2">
+        <CircleHelp size={15} className="text-st-blocked" />
+        <b className="text-sm font-semibold">
+          {questions.length} open {questions.length === 1 ? "question" : "questions"}
+        </b>
+        <span className="flex-1" />
+        <button
+          type="button"
+          data-testid="resolve-start"
+          className="btn btn-pri"
+          disabled={resolving}
+          onClick={onResolve}
+        >
+          {resolving ? "Resolving…" : "Resolve"}
+        </button>
+      </div>
+      <div className="grid gap-2.5">
+        {questions.map((oq) => (
+          <OpenQuestionCard key={oq.id} q={oq} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One open-question card (prototype S7d): id, kind/task meta, question, context, options. */
+function OpenQuestionCard({ q }: { q: OpenQuestion }) {
+  const meta = [q.kind, q.task ? `task ${q.task}` : null].filter(Boolean).join(" · ");
+  return (
+    <div data-testid="open-question" data-id={q.id} className="rounded-lg border border-border bg-bg p-3">
+      <div className="mb-1 flex items-center gap-2 text-xs text-text-3">
+        <span className="font-mono">{q.id}</span>
+        {meta ? <span>{meta}</span> : null}
+      </div>
+      <p className="m-0 mb-1.5 text-md font-medium">{q.question}</p>
+      {q.context ? <p className="m-0 mb-2 whitespace-pre-wrap text-sm text-text-2">{q.context}</p> : null}
+      {q.options.length > 0 ? (
+        <ul className="m-0 grid list-none gap-1 p-0">
+          {q.options.map((opt, i) => {
+            // The recommendation is marked plainly (prototype S7d): matched by the
+            // recorded `recommendation` text (trimmed, case-insensitive).
+            const recommended =
+              q.recommendation != null &&
+              opt.trim().toLowerCase() === q.recommendation.trim().toLowerCase();
             return (
-              <Group
-                key={g.key}
-                taskId={g.taskId}
-                title={task?.title ?? "Task"}
-                statusKey={statusKey}
-                entries={g.entries}
-                expanded={expanded}
-              />
+              <li
+                key={i}
+                data-testid="open-question-option"
+                data-recommended={recommended ? "true" : undefined}
+                className={[
+                  "rounded-md border px-2.5 py-1.5 text-sm",
+                  recommended ? "border-accent bg-accent-subtle" : "border-border",
+                ].join(" ")}
+              >
+                {opt}
+                {recommended ? (
+                  <span className="ml-2 rounded-full bg-accent px-1.5 py-0.5 text-[11px] font-medium text-accent-fg">
+                    Recommended
+                  </span>
+                ) : null}
+              </li>
             );
           })}
-        </div>
-      ) : (
-        <div className="grid place-items-center p-10 text-center text-text-3">
-          <div className="max-w-sm">
-            <div className="mx-auto mb-3 grid size-10 place-items-center rounded-full bg-bg-2 text-text-2">
-              <Play size={18} aria-hidden="true" />
-            </div>
-            <p className="m-0">
-              Start runs the loop from the project header: one task per iteration, each validated by
-              an independent agent. The activity feed appears here.
-            </p>
-          </div>
-        </div>
-      )}
+        </ul>
+      ) : null}
     </div>
   );
 }

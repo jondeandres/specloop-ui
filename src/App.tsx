@@ -14,6 +14,7 @@ import { useTheme } from "./theme/ThemeProvider";
 import {
   listProjects,
   newProject,
+  onAnyRunQuestion,
   onAnyWorkspaceChanged,
   openProject,
   removeProject,
@@ -37,6 +38,10 @@ type Route = { kind: "home" } | { kind: "settings" } | { kind: "project"; projec
  */
 export default function App() {
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
+  // R9 (S7c): projects waiting on the user, path → pending question count, so the
+  // rail dot flags them even while the user is on another screen. Driven by the
+  // live `run-question` / `run-ended` events, not the persisted registry status.
+  const [waiting, setWaiting] = useState<Record<string, number>>({});
   const [route, setRoute] = useState<Route>({ kind: "home" });
   const [error, setError] = useState<string | null>(null);
   const [showNewDialog, setShowNewDialog] = useState(false);
@@ -90,8 +95,19 @@ export default function App() {
     const unlisten = onAnyWorkspaceChanged(() => {
       refresh().catch((e) => setError(String(e)));
     });
+    // R9 (S7c): flag/unflag a waiting project on the rail as questions arrive and
+    // runs end, across every project (not just the open one).
+    const unwatchQ = onAnyRunQuestion((path, pending) => {
+      setWaiting((w) => {
+        if (pending > 0) return { ...w, [path]: pending };
+        if (!(path in w)) return w;
+        const { [path]: _gone, ...rest } = w;
+        return rest;
+      });
+    });
     return () => {
       unlisten.then((off) => off()).catch(() => {});
+      unwatchQ.then((off) => off()).catch(() => {});
     };
   }, []);
 
@@ -155,6 +171,7 @@ export default function App() {
     main = (
       <HomeScreen
         projects={projects}
+        waiting={waiting}
         error={error}
         onOpenProject={(p) => setRoute({ kind: "project", project: p })}
         onNew={() => setShowNewDialog(true)}
@@ -195,6 +212,7 @@ export default function App() {
     <>
       <AppShell
         projects={projects}
+        waiting={waiting}
         selection={selection}
         onHome={() => setRoute({ kind: "home" })}
         onOpenProject={(p) => setRoute({ kind: "project", project: p })}

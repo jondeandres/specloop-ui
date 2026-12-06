@@ -64,6 +64,11 @@ const RUN_ENDED: &str = "run-ended";
 /// iteration. Carries the project path so the open Implementation view filters
 /// to its own project; the entry is also persisted so the feed survives a restart.
 const RUN_FEED: &str = "run-feed";
+/// Run event for a mid-run agent question (R9, prototype S7c): a
+/// `/specloop:run-next` or `/specloop:unblock` iteration called `AskUserQuestion`
+/// and the run is waiting for the user's answer. Carries the project path and the
+/// correlation `id` so the Implementation view answers on the same run.
+const RUN_QUESTION: &str = "run-question";
 
 /// Env override for the sidecar entry script, so the smoke test (and a future
 /// bundled layout) can point at it explicitly. Defaults to the built
@@ -395,6 +400,7 @@ enum FrontendEvent {
     RunWaiting(RunWaiting),
     RunEnded(RunEvent),
     RunFeed(RunFeed),
+    RunQuestion(PlanChatQuestion),
 }
 
 /// Apply one decoded sidecar message to the store and accumulator and return the
@@ -512,11 +518,21 @@ fn apply_sidecar_message(
             project,
             reason: Some(p.reason),
         })),
+        // A mid-run `AskUserQuestion` (R9): same payload as a plan question but
+        // routed to the Implementation view, not the chat. No persistence; the
+        // run is held until the frontend sends `answer_run`.
+        Message::RunQuestion(p) => Some(FrontendEvent::RunQuestion(PlanChatQuestion {
+            project,
+            id,
+            questions: p.questions,
+        })),
         // Host→sidecar messages never arrive here; `ready` needs no action.
         Message::Ready(_)
         | Message::Chat(_)
         | Message::Cancel
         | Message::Answer(_)
+        | Message::AnswerRun(_)
+        | Message::UnblockStart(_)
         | Message::ProposalDecision(_)
         | Message::RunStart(_)
         | Message::RunStop => None,
@@ -567,6 +583,9 @@ fn on_sidecar_event(
         }
         Some(FrontendEvent::RunFeed(p)) => {
             let _ = app.emit(RUN_FEED, p);
+        }
+        Some(FrontendEvent::RunQuestion(p)) => {
+            let _ = app.emit(RUN_QUESTION, p);
         }
         None => {}
     }
@@ -672,6 +691,27 @@ fn answer_plan_chat(
 ) -> Result<(), String> {
     let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
     let env = Envelope::new(id, Some(project), Message::Answer(AnswerPayload { answers }));
+    guard
+        .as_ref()
+        .ok_or("the agent sidecar is not running")?
+        .send(&env)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Answer a mid-run agent question (R9, prototype S7c). `id` is the run
+/// question's correlation id (from the `run-question` event) so the answer
+/// reaches the held `AskUserQuestion` call in the current iteration; `answers`
+/// maps each question's text to the user's answer. The run then continues.
+#[tauri::command]
+fn answer_run(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    id: String,
+    answers: HashMap<String, String>,
+) -> Result<(), String> {
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    let env = Envelope::new(id, Some(project), Message::AnswerRun(AnswerPayload { answers }));
     guard
         .as_ref()
         .ok_or("the agent sidecar is not running")?
@@ -801,6 +841,48 @@ fn stop_run(state: tauri::State<'_, AppState>, project: String) -> Result<(), St
         let env = Envelope::new(req_id(), Some(project), Message::RunStop);
         let _ = sup.send(&env);
     }
+    Ok(())
+}
+
+/// Start an unblock session for a project (R9, prototype S7d). Resolves `claude`,
+/// starts the sidecar if needed, and sends an `unblock_start` carrying the
+/// workspace cwd. The session runs `/specloop:unblock` once; its questions stream
+/// back as `run-question` events (answered via `answer_run`) and it bookends with
+/// `run-started`/`run-ended` so the Implementation view treats it as a short run.
+#[tauri::command]
+fn start_unblock(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> Result<(), String> {
+    let claude_path = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let overrides = ToolOverrides {
+            node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+            claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
+        };
+        tools::resolve(&overrides, &state.shell_query)
+            .map_err(|e| e.to_string())?
+            .claude
+    };
+
+    ensure_supervisor(&app, &state)?;
+
+    let env = Envelope::new(
+        req_id(),
+        Some(project.clone()),
+        Message::UnblockStart(ChatPayload {
+            cwd: project,
+            claude_path,
+            ..Default::default()
+        }),
+    );
+    let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
+    guard
+        .as_ref()
+        .ok_or("the agent sidecar is not running")?
+        .send(&env)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -947,6 +1029,8 @@ pub fn run() {
             external_loop_holder,
             start_run,
             stop_run,
+            answer_run,
+            start_unblock,
             list_comments,
             add_comment,
             update_comment,

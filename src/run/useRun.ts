@@ -9,12 +9,15 @@ import { useEffect, useRef, useState } from "react";
 
 import type { LoopSignal } from "../ipc/types/LoopSignal";
 import {
+  answerRun,
   externalLoopHolder,
   listFeed,
   onRun,
   startRun,
+  startUnblock,
   stopRun,
   type FeedEntry,
+  type QuestionItem,
   type RunWaiting,
 } from "../ipc/client";
 import type { RunEnded } from "./control";
@@ -36,6 +39,10 @@ export interface RunState {
   feed: FeedEntry[];
   /** The task id of the most recent feed entry that named a task, or null. */
   currentTask: string | null;
+  /** A pending mid-run (or unblock) agent question (R9, S7c), or null. */
+  runQuestion: { id: string; questions: QuestionItem[] } | null;
+  /** True while an unblock session is running (R9, S7d): `Resolve` was pressed. */
+  resolving: boolean;
 }
 
 /** The task id of the last feed entry that named one, or null. */
@@ -63,6 +70,8 @@ export function useRun(project: string): {
   state: RunState;
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  answer: (id: string, answers: Record<string, string>) => Promise<void>;
+  resolve: () => Promise<void>;
   dismissEnded: () => void;
   isActive: boolean;
 } {
@@ -74,7 +83,12 @@ export function useRun(project: string): {
     externalLockHolder: null,
     feed: [],
     currentTask: null,
+    runQuestion: null,
+    resolving: false,
   });
+  // True from the moment `Resolve` is pressed until the unblock session's
+  // `run-ended`, so the phase/pill reflect "resolving" and not a build run.
+  const resolving = useRef(false);
   // The last non-CONTINUE signal an iteration produced this run, used to colour
   // the end banner (the `run-ended` event carries only the reason).
   const lastSignal = useRef<LoopSignal | null>(null);
@@ -102,7 +116,15 @@ export function useRun(project: string): {
     const unlisten = onRun(project, {
       onStarted: () => {
         lastSignal.current = null;
-        setState((s) => ({ ...s, phase: "running", iteration: null, waiting: null, ended: null }));
+        setState((s) => ({
+          ...s,
+          phase: "running",
+          iteration: null,
+          waiting: null,
+          ended: null,
+          runQuestion: null,
+          resolving: resolving.current,
+        }));
       },
       onFeed: (entry) =>
         setState((s) => ({
@@ -110,6 +132,9 @@ export function useRun(project: string): {
           feed: [...s.feed, entry],
           currentTask: entry.task ? entry.task : s.currentTask,
         })),
+      onQuestion: (id, questions) =>
+        // A question pauses the run for the user (S7c): show it and flag waiting.
+        setState((s) => ({ ...s, phase: "waiting", runQuestion: { id, questions } })),
       onIteration: (it) => {
         if (it.ended) {
           if (it.signal && it.signal !== "CONTINUE") lastSignal.current = it.signal as LoopSignal;
@@ -121,11 +146,14 @@ export function useRun(project: string): {
       },
       onWaiting: (w) => setState((s) => ({ ...s, phase: "waiting", waiting: w })),
       onEnded: (reason) => {
+        resolving.current = false;
         setState((s) => ({
           ...s,
           phase: "idle",
           iteration: null,
           waiting: null,
+          runQuestion: null,
+          resolving: false,
           ended: endedFrom(reason, lastSignal.current),
         }));
         // The lock is released on exit; re-check so Start re-enables.
@@ -152,6 +180,22 @@ export function useRun(project: string): {
     await stopRun(project);
   }
 
+  // Answer a pending mid-run (or unblock) question (R9, S7c). Clear the card and
+  // return to the running phase; the held iteration continues and streams on.
+  async function answer(id: string, answers: Record<string, string>) {
+    setState((s) => ({ ...s, runQuestion: null, phase: "running" }));
+    await answerRun(project, id, answers);
+  }
+
+  // Start an unblock session (R9, S7d): run `/specloop:unblock` once so the user
+  // can resolve the open questions. It bookends with run-started/run-ended, so
+  // flag `resolving` now and let `onStarted`/`onEnded` carry it.
+  async function resolve() {
+    resolving.current = true;
+    setState((s) => ({ ...s, ended: null, resolving: true }));
+    await startUnblock(project);
+  }
+
   function dismissEnded() {
     setState((s) => ({ ...s, ended: null }));
   }
@@ -160,6 +204,8 @@ export function useRun(project: string): {
     state,
     start,
     stop,
+    answer,
+    resolve,
     dismissEnded,
     isActive: state.phase === "running" || state.phase === "waiting",
   };

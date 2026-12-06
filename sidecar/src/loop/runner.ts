@@ -15,6 +15,8 @@ import type { QueryFn } from "../sessions/plan.js";
 import { createCondenser } from "../condenser/condenser.js";
 import { runIteration, type FeedSink, type IterationResult } from "./iteration.js";
 import { isTransientError, isUsageLimit, usageLimitResetUntil } from "./patterns.js";
+import { createRunQuestionController, type RunQuestionController } from "./questions.js";
+import type { CanUseToolFn } from "../policy/questions.js";
 import type { LoopWorkspace } from "./workspace.js";
 
 /** Exit codes, mirroring the plugin loop so app and CLI runs agree. */
@@ -85,6 +87,11 @@ export async function runLoop(
   payload: RunStartPayload,
   deps: LoopDeps,
   stop: AbortSignal = new AbortController().signal,
+  /**
+   * Called once with the run's question controller (R9). The host routes an
+   * `answer_run` / `cancel` to it so a mid-run `AskUserQuestion` can be answered.
+   */
+  onQuestions?: (controller: RunQuestionController) => void,
 ): Promise<RunResult> {
   const { workspace, emit, now } = deps;
 
@@ -128,13 +135,26 @@ export async function runLoop(
       }),
   };
 
+  // One question controller for the whole run (R9): an iteration's
+  // `AskUserQuestion` is held and emitted as `run_question`; the host answers via
+  // `answer_run`, routed to this controller. `currentIteration` is read when a
+  // question is asked so its feed entry groups under the right iteration.
+  let currentIteration = 0;
+  const questions = createRunQuestionController(emit, feed, () => currentIteration);
+  onQuestions?.(questions);
+
   const result = await runIterations(payload, deps, stop, {
     maxIterations,
     maxHours,
     permissionMode,
     deadline,
-  }, feed);
+  }, feed, questions.canUseTool, (n) => {
+    currentIteration = n;
+  });
 
+  // A pending question can't survive the run ending; release it so the SDK tears
+  // the final iteration down cleanly if it were still waiting.
+  questions.abort();
   caffeinate?.stop();
   workspace.releaseLock(result.code);
   emit({ type: "run_ended", payload: { reason: result.reason } });
@@ -155,10 +175,13 @@ async function runIterations(
   stop: AbortSignal,
   limits: Limits,
   feed: FeedSink,
+  canUseTool: CanUseToolFn,
+  setIteration: (n: number) => void,
 ): Promise<RunResult> {
   const { workspace, emit, now } = deps;
 
   for (let iteration = 1; iteration <= limits.maxIterations; iteration++) {
+    setIteration(iteration);
     // STOP and the time limit are checked between iterations.
     if (stopped(workspace, stop)) {
       workspace.clearStop();
@@ -168,7 +191,7 @@ async function runIterations(
       return { code: EXIT.LIMIT, reason: `time limit (${limits.maxHours}h) reached` };
     }
 
-    const iterResult = await runIterationWithRetries(payload, deps, stop, limits, iteration, feed);
+    const iterResult = await runIterationWithRetries(payload, deps, stop, limits, iteration, feed, canUseTool);
     if (iterResult.stopped) {
       workspace.clearStop();
       return { code: EXIT.OK, reason: "stopped" };
@@ -226,6 +249,7 @@ async function runIterationWithRetries(
   limits: Limits,
   iteration: number,
   feed: FeedSink,
+  canUseTool: CanUseToolFn,
 ): Promise<IterationOutcome> {
   const { workspace, emit, now } = deps;
 
@@ -244,6 +268,7 @@ async function runIterationWithRetries(
         model: payload.model ?? undefined,
         maxBudgetUsd: payload.max_budget_usd ?? undefined,
         abortController: abort,
+        canUseTool,
       },
       workspace,
       stamp,

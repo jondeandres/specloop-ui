@@ -140,6 +140,21 @@ pub enum Message {
     /// `reason` is the human-readable cause (the stopping signal, a limit, an
     /// error, STOP, or "done").
     RunEnded(RunEndedPayload),
+    /// Sidecar→host: a `/specloop:run-next` (or `/specloop:unblock`) iteration
+    /// called `AskUserQuestion` (R9). Same payload as [`Message::Question`] but a
+    /// distinct tag so the host routes it to the Implementation question area
+    /// (prototype S7c), not the Plan chat. The host replies with [`Message::AnswerRun`].
+    RunQuestion(QuestionPayload),
+    /// Host→sidecar: the user's answer to a pending run question (R9). The sidecar
+    /// hands it back to the SDK so the iteration continues.
+    AnswerRun(AnswerPayload),
+    /// Host→sidecar: start an *unblock* session for a project (R9, prototype S7d).
+    /// The sidecar runs `/specloop:unblock` once in a fresh session; its
+    /// `AskUserQuestion` calls are emitted as [`Message::RunQuestion`] (same bottom
+    /// area as a run) and resolving them lets the skill record the decisions. It
+    /// bookends the session with `run_started`/`run_ended` so the Implementation
+    /// view treats it like a short run. Does not touch the `files/loop.pid` lock.
+    UnblockStart(ChatPayload),
     /// Sidecar→host: an error. With a `session` it is scoped to that session;
     /// without one it is a connection-level failure (e.g. the supervisor could
     /// not start the sidecar — a missing `node`).

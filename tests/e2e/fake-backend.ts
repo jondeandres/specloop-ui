@@ -218,12 +218,23 @@ type RunStep =
   // R8: a condensed feed entry (persisted + emitted as `run-feed`), mirroring a
   // `feed` message from the sidecar's condenser.
   | { kind: "feed"; entry: Omit<FeedEntry, "id" | "run_seq" | "at"> }
+  // R9 (S7c): a mid-run `AskUserQuestion`. Emits `run-question` and pauses the
+  // run until `answer_run`, then continues with the remaining steps — the
+  // analogue of the sidecar holding the tool call until the host answers.
+  | { kind: "run-question"; id: string; questions: FakeQuestion[] }
   | { kind: "wait-for-stop"; stoppedReason: string }
   | { kind: "ended"; reason: string };
 let nextRunSteps: RunStep[] = [];
+// R9 (S7d): the scripted unblock run started by `start_unblock` (separate from
+// `nextRunSteps` so a spec can script both a build run and an unblock session).
+let nextUnblockSteps: RunStep[] = [];
 let externalLock: number | null = null;
 // A resolver the run awaits at a `wait-for-stop` step until `stop_run` is called.
 let pendingStop: (() => void) | null = null;
+// A resolver the run awaits at a `run-question` step until `answer_run` arrives;
+// `lastRunAnswer` records the delivered answers for assertions (R9).
+let pendingRunAnswer: (() => void) | null = null;
+let lastRunAnswer: { id: string; answers: Record<string, string> } | null = null;
 
 // R3 (spec comments). Per-project comment list, standing in for the real SQLite
 // `comments` table (persisted in localStorage so a page reload re-reads them —
@@ -520,13 +531,32 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return externalLock;
     case "start_run": {
       const project = String(args?.project ?? "");
-      if (typeof window !== "undefined") void streamRun(project);
+      if (typeof window !== "undefined") void streamRun(project, nextRunSteps);
       return null;
     }
     case "stop_run": {
       const resolve = pendingStop;
       pendingStop = null;
       resolve?.();
+      return null;
+    }
+
+    // R9 (S7c). `answer_run` delivers the user's answer to a mid-run question,
+    // resolving the `run-question` step so the run continues; `start_unblock`
+    // runs the scripted unblock session (a short run via the same `run-*` path).
+    case "answer_run": {
+      lastRunAnswer = {
+        id: String(args?.id ?? ""),
+        answers: (args?.answers ?? {}) as Record<string, string>,
+      };
+      const resolve = pendingRunAnswer;
+      pendingRunAnswer = null;
+      resolve?.();
+      return null;
+    }
+    case "start_unblock": {
+      const project = String(args?.project ?? "");
+      if (typeof window !== "undefined") void streamRun(project, nextUnblockSteps);
       return null;
     }
 
@@ -687,11 +717,11 @@ async function emitEvent(name: string, payload: unknown): Promise<void> {
  * `stop_run`, then ends the run with the step's reason — the analogue of the
  * runner honouring `files/STOP` after the current iteration.
  */
-async function streamRun(project: string): Promise<void> {
+async function streamRun(project: string, steps: RunStep[]): Promise<void> {
   // A fresh run gets the next sequence number (one past the project's max), so
   // its feed entries are distinguishable from an earlier run's (R8, ADR-004).
   let runSeq = 1;
-  for (const step of nextRunSteps) {
+  for (const step of steps) {
     switch (step.kind) {
       case "started": {
         const existing = loadFeed().entries[project] ?? [];
@@ -720,6 +750,12 @@ async function streamRun(project: string): Promise<void> {
       case "waiting":
         await emitEvent("run-waiting", { project, reason: step.reason, until: step.until });
         break;
+      case "run-question":
+        await emitEvent("run-question", { project, id: step.id, questions: step.questions });
+        await new Promise<void>((resolve) => {
+          pendingRunAnswer = () => resolve();
+        });
+        break;
       case "wait-for-stop":
         await new Promise<void>((resolve) => {
           pendingStop = () => resolve();
@@ -743,6 +779,16 @@ export function setNextRun(steps: RunStep[]): void {
 /** Set the PID `external_loop_holder` reports (a CLI loop); `null` = none (R7). */
 export function setExternalLock(pid: number | null): void {
   externalLock = pid;
+}
+
+/** Script the next `start_unblock` session's `run-*` event sequence (R9, S7d). */
+export function setNextUnblock(steps: RunStep[]): void {
+  nextUnblockSteps = steps;
+}
+
+/** The answer the last `answer_run` received (id + answers), or null (R9, S7c). */
+export function getLastRunAnswer(): { id: string; answers: Record<string, string> } | null {
+  return lastRunAnswer;
 }
 
 /** Script the agent's reply for the next `send_plan_chat` (R2 streaming). */
@@ -831,8 +877,11 @@ export function resetFakeBackend(): void {
   pendingDecision = null;
   lastDecision = null;
   nextRunSteps = [];
+  nextUnblockSteps = [];
   externalLock = null;
   pendingStop = null;
+  pendingRunAnswer = null;
+  lastRunAnswer = null;
   saveRegistry([]);
   saveTheme("system");
   saveChat({ messages: {}, sessions: {} });

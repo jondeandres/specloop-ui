@@ -9,6 +9,7 @@
 // patterns, exactly as the plugin greps the text log).
 
 import type { QueryFn, QueryOptions, SdkMessage } from "../sessions/plan.js";
+import type { CanUseToolFn } from "../policy/questions.js";
 import type { LoopWorkspace } from "./workspace.js";
 import type { createCondenser } from "../condenser/condenser.js";
 
@@ -39,6 +40,11 @@ export interface IterationContext {
   model?: string;
   maxBudgetUsd?: number;
   abortController: AbortController;
+  /**
+   * The run's `canUseTool` policy (R9): holds `AskUserQuestion` so the host can
+   * answer it mid-run, allows everything else. Omitted in tests that don't need it.
+   */
+  canUseTool?: CanUseToolFn;
 }
 
 /**
@@ -55,6 +61,8 @@ export async function runIteration(
   stamp: string,
   iteration: number,
   feed?: FeedSink,
+  /** The slash command to run (default `/specloop:run-next`; unblock overrides it). */
+  prompt: string = "/specloop:run-next",
 ): Promise<IterationResult> {
   const logPath = workspace.logPath(stamp, iteration);
   const options: QueryOptions & { maxBudgetUsd?: number; model?: string } = {
@@ -69,10 +77,11 @@ export async function runIteration(
   };
   if (ctx.model) options.model = ctx.model;
   if (ctx.maxBudgetUsd !== undefined) options.maxBudgetUsd = ctx.maxBudgetUsd;
+  if (ctx.canUseTool) options.canUseTool = ctx.canUseTool;
 
   const chunks: string[] = [];
   try {
-    for await (const message of query({ prompt: "/specloop:run-next", options })) {
+    for await (const message of query({ prompt, options })) {
       // Record the raw message first, so a crash mid-iteration still leaves the
       // stream up to that point on disk (ADR-011: the log path is reported on error).
       workspace.appendLog(logPath, JSON.stringify(message));

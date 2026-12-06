@@ -29,7 +29,13 @@ export default function RunControlHeader({
   state: RunState;
   onStart: () => void;
   onStop: () => void;
-  summary: { done: number; total: number; unsyncedChanges: number; lastSignal: LoopSignal | null };
+  summary: {
+    done: number;
+    total: number;
+    unsyncedChanges: number;
+    lastSignal: LoopSignal | null;
+    openQuestions: number;
+  };
 }) {
   // Re-render each minute so the usage-limit reset time stays current.
   const [, tick] = useState(0);
@@ -54,9 +60,13 @@ export default function RunControlHeader({
 
   if (state.phase === "waiting") {
     const w = state.waiting;
-    const label = w
-      ? waitingPillText(w.reason === "usage_limit" ? "usage_limit" : "retry", w.until, hhmm)
-      : "Waiting";
+    // A pending agent question reads "Waiting for you" (prototype S7c); a
+    // retry/usage-limit wait reads its own pill text (ADR-010).
+    const label = state.runQuestion
+      ? "Waiting for you"
+      : w
+        ? waitingPillText(w.reason === "usage_limit" ? "usage_limit" : "retry", w.until, hhmm)
+        : "Waiting";
     return (
       <div className="flex items-center gap-2.5">
         <StatusPill status="waiting" label={label} />
@@ -75,6 +85,7 @@ export default function RunControlHeader({
     unsyncedChanges: summary.unsyncedChanges,
     lastSignal: summary.lastSignal,
     externalLockHolder: state.externalLockHolder,
+    openQuestions: summary.openQuestions,
   });
   const testid = control.kind === "resume" ? "loop-resume" : "loop-start";
   return (

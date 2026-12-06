@@ -34,6 +34,8 @@ export const RUN_WAITING = "run-waiting";
 export const RUN_ENDED = "run-ended";
 /** Activity-feed event (R8, ADR-004): one condensed entry for the running run. */
 export const RUN_FEED = "run-feed";
+/** Run event for a mid-run agent question (R9, S7c): the run awaits an answer. */
+export const RUN_QUESTION = "run-question";
 
 /** List every project in the registry with its current one-line status. */
 export function listProjects(): Promise<ProjectEntry[]> {
@@ -210,6 +212,29 @@ export function stopRun(project: string): Promise<void> {
   return invoke<void>("stop_run", { project });
 }
 
+/**
+ * Answer a mid-run agent question (R9, prototype S7c). `id` is the run question's
+ * correlation id (from the `run-question` event); `answers` maps each question's
+ * text to the chosen answer. The held iteration continues.
+ */
+export function answerRun(
+  project: string,
+  id: string,
+  answers: Record<string, string>,
+): Promise<void> {
+  return invoke<void>("answer_run", { project, id, answers });
+}
+
+/**
+ * Start an unblock session for a project (R9, prototype S7d). Runs
+ * `/specloop:unblock` once so the user can resolve the open questions from
+ * `tasks/progress.yaml`; its `AskUserQuestion` calls stream back as `run-question`
+ * events (answered via `answerRun`), bookended by `run-started`/`run-ended`.
+ */
+export function startUnblock(project: string): Promise<void> {
+  return invoke<void>("start_unblock", { project });
+}
+
 /** Payload of a `run-started` / `run-ended` event. `reason` is set on `ended`. */
 export interface RunEvent {
   project: string;
@@ -238,6 +263,14 @@ export type { FeedEntry } from "./types/FeedEntry";
 /** Payload of a `run-feed` event (R8): the project plus the persisted entry. */
 export type RunFeedEvent = { project: string } & FeedEntry;
 
+/** Payload of a `run-question` event (R9, S7c): a mid-run `AskUserQuestion`. */
+export interface RunQuestionEvent {
+  project: string;
+  /** The run question's correlation id, passed back to `answerRun`. */
+  id: string;
+  questions: QuestionItem[];
+}
+
 /** The persisted activity feed for a project (R8, ADR-004), oldest first. */
 export function listFeed(project: string): Promise<FeedEntry[]> {
   return invoke<FeedEntry[]>("list_feed", { project });
@@ -259,6 +292,8 @@ export function onRun(
     onEnded: (reason: string) => void;
     /** A condensed activity-feed entry for the run (R8, ADR-004). */
     onFeed?: (entry: FeedEntry) => void;
+    /** A mid-run agent question (R9, S7c): the run awaits `answerRun(id, …)`. */
+    onQuestion?: (id: string, questions: QuestionItem[]) => void;
   },
 ): Promise<() => void> {
   const subs = Promise.all([
@@ -277,6 +312,26 @@ export function onRun(
     listen<RunFeedEvent>(RUN_FEED, (e) => {
       if (e.payload.project === project) handlers.onFeed?.(e.payload);
     }),
+    listen<RunQuestionEvent>(RUN_QUESTION, (e) => {
+      if (e.payload.project === project) handlers.onQuestion?.(e.payload.id, e.payload.questions);
+    }),
+  ]);
+  return subs.then((offs) => () => offs.forEach((off) => off()));
+}
+
+/**
+ * Track which projects are waiting on the user (R9, S7c): a `run-question`
+ * flags a project; its `run-ended` clears it. Unlike {@link onRun} this is not
+ * filtered to one project, so the rail can badge any waiting project while the
+ * user is elsewhere. Calls `onChange(path, pending)` with the open-question
+ * count for the project whose state changed.
+ */
+export function onAnyRunQuestion(
+  onChange: (project: string, pending: number) => void,
+): Promise<() => void> {
+  const subs = Promise.all([
+    listen<RunQuestionEvent>(RUN_QUESTION, (e) => onChange(e.payload.project, e.payload.questions.length)),
+    listen<RunEvent>(RUN_ENDED, (e) => onChange(e.payload.project, 0)),
   ]);
   return subs.then((offs) => () => offs.forEach((off) => off()));
 }

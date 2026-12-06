@@ -22,7 +22,9 @@ import { runPlanTurn, type QueryFn } from "./sessions/plan.js";
 import { createPlanPolicy, type PlanPolicy } from "./policy/plan.js";
 import type { ReadFileFn } from "./policy/specProposal.js";
 import { runLoop } from "./loop/runner.js";
-import { productionDeps } from "./loop/deps.js";
+import type { RunQuestionController } from "./loop/questions.js";
+import { productionDeps, stampFor } from "./loop/deps.js";
+import { startUnblock } from "./sessions/unblock.js";
 
 /** Where the sidecar's handler sends envelope lines (stdout in production). */
 export type LineSink = (line: string) => void;
@@ -56,9 +58,11 @@ export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: Ma
   // and the plan policy (so an `answer`/`proposal_decision` resolves a held call
   // and a `cancel` tears any pending hold down too).
   const inFlight = new Map<string, { controller: AbortController; policy: PlanPolicy }>();
-  // Each session's in-flight build loop (task 026): its stop controller, so a
-  // `run_stop` ends the run after the current iteration. One run per session.
-  const runs = new Map<string, AbortController>();
+  // Each session's in-flight build loop (task 026): its stop controller (so a
+  // `run_stop` ends the run after the current iteration) and its question
+  // controller (so an `answer_run` resolves a mid-run `AskUserQuestion`, R9).
+  // One run per session.
+  const runs = new Map<string, { stop: AbortController; questions?: RunQuestionController }>();
 
   function emitFor(id: string, session: string | null, message: Message): void {
     sink(encode(envelope(id, session, message)));
@@ -108,18 +112,44 @@ export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: Ma
       turn?.controller.abort();
     } else if (env.type === "run_start") {
       // Start the build loop for this project (R7). Events (run_started,
-      // iteration_*, run_waiting, run_ended) go out on this envelope's id/session.
+      // iteration_*, run_waiting, run_ended, run_question) go out on this
+      // envelope's id/session.
       if (!session || runs.has(session)) return env;
       const stop = new AbortController();
-      runs.set(session, stop);
+      const entry: { stop: AbortController; questions?: RunQuestionController } = { stop };
+      runs.set(session, entry);
       const emit = (message: Message) => emitFor(env.id, session, message);
       const deps = productionDeps(env.payload.cwd, queryFn, emit);
-      void runLoop(env.payload, deps, stop.signal).finally(() => {
-        if (runs.get(session) === stop) runs.delete(session);
+      void runLoop(env.payload, deps, stop.signal, (controller) => {
+        entry.questions = controller;
+      }).finally(() => {
+        if (runs.get(session) === entry) runs.delete(session);
       });
     } else if (env.type === "run_stop") {
       // Stop the run after its current iteration (also honoured via files/STOP).
-      if (session) runs.get(session)?.abort();
+      if (session) runs.get(session)?.stop.abort();
+    } else if (env.type === "answer_run") {
+      // Deliver the user's answer to a mid-run `AskUserQuestion` (R9), so the
+      // held iteration (run or unblock session) continues.
+      const answers = env.payload.answers as Record<string, string>;
+      if (session) runs.get(session)?.questions?.provideAnswer(answers);
+    } else if (env.type === "unblock_start") {
+      // Start an unblock session (R9, S7d): one `/specloop:unblock` turn whose
+      // questions use the same `run_question` path. Shares the `runs` map slot so
+      // `answer_run`/`cancel`/`run_stop` reach it; no `files/loop.pid` lock.
+      if (!session || runs.has(session)) return env;
+      const emit = (message: Message) => emitFor(env.id, session, message);
+      const stamp = stampFor(Date.now());
+      const unblock = startUnblock(queryFn, env.payload, emit, stamp);
+      const stop = new AbortController();
+      const slot = { stop, questions: unblock.questions };
+      runs.set(session, slot);
+      // A `run_stop`/`cancel` aborts the session; it always ends with `run_ended`,
+      // so drop the slot when it finishes.
+      stop.signal.addEventListener("abort", () => unblock.stop(), { once: true });
+      void unblock.done.finally(() => {
+        if (runs.get(session) === slot) runs.delete(session);
+      });
     }
     return env;
   }

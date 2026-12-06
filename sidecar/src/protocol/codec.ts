@@ -80,6 +80,9 @@ const MESSAGE_TYPES = [
   "feed",
   "run_waiting",
   "run_ended",
+  "run_question",
+  "answer_run",
+  "unblock_start",
   "error",
 ] as const;
 

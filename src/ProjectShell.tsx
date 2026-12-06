@@ -171,6 +171,8 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
   const done = workspace?.summary.done ?? project.done;
   const total = workspace?.summary.total ?? project.total;
   const unsyncedChanges = workspace?.summary.unsynced_changes ?? 0;
+  // Unresolved open questions (R9) block Resume until "Resolve" clears them.
+  const openQuestions = workspace?.summary.open_questions.length ?? 0;
 
   // Expose the open project's navigation and run controls to App so the command
   // palette (R13) can drive them. Updates whenever the inputs it reads change.
@@ -191,10 +193,11 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
         unsyncedChanges,
         lastSignal: workspace?.summary.last_signal ?? null,
         externalLockHolder: run.state.externalLockHolder,
+        openQuestions,
       },
       unsyncedChanges,
     }),
-    [done, total, unsyncedChanges, workspace, run.state.phase, run.state.externalLockHolder],
+    [done, total, unsyncedChanges, openQuestions, workspace, run.state.phase, run.state.externalLockHolder],
   );
 
   return (
@@ -242,6 +245,7 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
             total,
             unsyncedChanges,
             lastSignal: workspace?.summary.last_signal ?? null,
+            openQuestions,
           }}
         />
       </header>
@@ -370,7 +374,16 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
       );
     }
     if (section === "impl") {
-      return <ImplementationSection state={run.state} tasks={workspace?.tasks ?? []} />;
+      return (
+        <ImplementationSection
+          state={run.state}
+          tasks={workspace?.tasks ?? []}
+          openQuestions={workspace?.summary.open_questions ?? []}
+          lastSignal={workspace?.summary.last_signal ?? null}
+          onAnswer={(id, answers) => void run.answer(id, answers)}
+          onResolve={() => void run.resolve()}
+        />
+      );
     }
     if (error) {
       return (

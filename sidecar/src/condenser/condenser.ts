@@ -19,6 +19,8 @@ export type FeedKind =
   | "commit" // a git commit → "Committed [Tnnn]"
   | "status" // a task status change → "Task nnn: <status>"
   | "say" // assistant text → one-line summary
+  | "question" // a run-side AskUserQuestion → "Asked: …" (R9, run questions)
+  | "answer" // the user's answer to a run question → "Answered: …" (R9)
   | "tool"; // any other tool → "Used <tool>"
 
 /** One condensed line in the activity feed. `at` is assigned by the host. */
@@ -204,7 +206,7 @@ export function createCondenser() {
     return entry;
   }
 
-  return { push };
+  return { push, currentTask: () => currentTask };
 }
 
 // --- Pure helpers (also unit-tested directly) --------------------------------
