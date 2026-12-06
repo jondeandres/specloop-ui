@@ -90,15 +90,19 @@ test("[T028] typing fuzzy-filters; ↑/↓ move and Enter runs the selected comm
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
   await expect(page.getByTestId("plan-tab-spec")).toHaveAttribute("aria-selected", "true");
 
-  // Reopen, type "tasks", move the selection with ↓ then run with Enter.
+  // Reopen, type "plan" (several enabled matches; "tasks" has only one since
+  // cmdk skips disabled rows, T036) and move the selection with ↓.
   await openPalette(page);
-  await page.getByPlaceholder("Type a command or search…").fill("tasks");
+  await page.getByPlaceholder("Type a command or search…").fill("plan");
   const results = page.getByTestId("palette-item");
   const first = await results.first().getAttribute("data-command");
+  // cmdk (T036) skips disabled rows: ↓ moves to the next enabled row.
+  const enabled = results.and(page.locator('[aria-disabled="false"]'));
+  await expect(enabled.first()).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowDown");
   // The selection moved off the first row.
-  await expect(results.nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect(results.first()).toHaveAttribute("aria-selected", "false");
+  await expect(enabled.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(enabled.first()).toHaveAttribute("aria-selected", "false");
   expect(first).toBeTruthy();
 });
 

@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
+import * as Tabs from "@radix-ui/react-tabs";
 
 import PlanChat from "./PlanChat";
 import ArchitectureView from "./ArchitectureView";
@@ -201,40 +202,34 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
   );
 
   return (
-    <>
+    // `contents`: the header and the active panel stay the main area's grid rows.
+    <Tabs.Root
+      value={section}
+      onValueChange={(v) => setSection(v as SectionId)}
+      className="contents"
+    >
       <header className="flex h-[var(--header-h)] items-center gap-4 border-b border-border px-4">
         <div className="flex flex-col leading-tight">
           <b className="font-semibold">{project.name}</b>
           <small className="font-mono text-[11px] text-text-3">{project.path}</small>
         </div>
-        <div role="tablist" className="flex h-full gap-0.5">
-          {SECTIONS.map((s) => {
-            const selected = s.id === section;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                role="tab"
-                data-testid={`section-tab-${s.id}`}
-                aria-selected={selected}
-                onClick={() => setSection(s.id)}
-                className={[
-                  "flex items-center gap-1.5 border-b-2 px-2.5 font-medium",
-                  selected
-                    ? "border-accent text-text"
-                    : "border-transparent text-text-2 hover:text-text",
-                ].join(" ")}
-              >
-                {s.label}
-                {s.id === "tasks" && total ? (
-                  <span className="text-xs font-normal tabular-nums text-text-3">
-                    {done}/{total}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+        <Tabs.List aria-label="Sections" className="flex h-full gap-0.5">
+          {SECTIONS.map((s) => (
+            <Tabs.Trigger
+              key={s.id}
+              value={s.id}
+              data-testid={`section-tab-${s.id}`}
+              className="flex items-center gap-1.5 border-b-2 border-transparent px-2.5 font-medium text-text-2 hover:text-text data-[state=active]:border-accent data-[state=active]:text-text"
+            >
+              {s.label}
+              {s.id === "tasks" && total ? (
+                <span className="text-xs font-normal tabular-nums text-text-3">
+                  {done}/{total}
+                </span>
+              ) : null}
+            </Tabs.Trigger>
+          ))}
+        </Tabs.List>
         <span className="flex-1" />
         <RunControlHeader
           state={run.state}
@@ -250,10 +245,12 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
         />
       </header>
 
-      <section aria-label={SECTIONS.find((s) => s.id === section)!.label} className="min-h-0 overflow-auto">
-        {renderSection()}
-      </section>
-    </>
+      {SECTIONS.map((s) => (
+        <Tabs.Content key={s.id} value={s.id} className="min-h-0 overflow-auto">
+          {s.id === section ? renderSection() : null}
+        </Tabs.Content>
+      ))}
+    </Tabs.Root>
   );
 
   function renderPlanTab() {
@@ -347,30 +344,33 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
   function renderSection() {
     if (section === "plan") {
       return (
-        <div className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
-          <div role="tablist" className="flex gap-0.5 border-b border-border px-4">
-            {PLAN_TABS.map((t) => {
-              const selected = t.id === planTab;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  data-testid={`plan-tab-${t.id}`}
-                  aria-selected={selected}
-                  onClick={() => setPlanTab(t.id)}
-                  className={[
-                    "border-b-2 px-2.5 py-2 text-sm font-medium",
-                    selected ? "border-accent text-text" : "border-transparent text-text-2 hover:text-text",
-                  ].join(" ")}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-          {renderPlanTab()}
-        </div>
+        <Tabs.Root
+          value={planTab}
+          onValueChange={(v) => setPlanTab(v as PlanTabId)}
+          className="grid h-full grid-rows-[auto_minmax(0,1fr)]"
+        >
+          <Tabs.List aria-label="Plan" className="flex gap-0.5 border-b border-border px-4">
+            {PLAN_TABS.map((t) => (
+              <Tabs.Trigger
+                key={t.id}
+                value={t.id}
+                data-testid={`plan-tab-${t.id}`}
+                className="border-b-2 border-transparent px-2.5 py-2 text-sm font-medium text-text-2 hover:text-text data-[state=active]:border-accent data-[state=active]:text-text"
+              >
+                {t.label}
+              </Tabs.Trigger>
+            ))}
+          </Tabs.List>
+          {PLAN_TABS.map((t) => (
+            <Tabs.Content
+              key={t.id}
+              value={t.id}
+              className="grid min-h-0 grid-rows-[minmax(0,1fr)]"
+            >
+              {t.id === planTab ? renderPlanTab() : null}
+            </Tabs.Content>
+          ))}
+        </Tabs.Root>
       );
     }
     if (section === "impl") {
