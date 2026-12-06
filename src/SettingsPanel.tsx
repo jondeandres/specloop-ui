@@ -97,7 +97,10 @@ export default function SettingsPanel() {
             </div>
           ) : toolError ? (
             <div role="alert" className="flex items-center gap-2">
-              <StatusPill status="blocked" label="Not found" />
+              <StatusPill
+                status="blocked"
+                label={settings?.error?.kind === "claude_too_old" ? "Too old" : "Not found"}
+              />
               <span className="text-st-blocked">{toolError}</span>
             </div>
           ) : null}
@@ -174,6 +177,8 @@ function toolErrorMessage(settings: ToolSettings): string {
       return `could not find ${e.tool}: set its path in Settings ("${e.setting}")`;
     case "node_too_old":
       return `node ${e.found} is too old (need >= ${e.minimum}): set a newer node in Settings ("${e.setting}")`;
+    case "claude_too_old":
+      return `Update Claude Code to ≥ ${e.minimum} (found ${e.found}): older versions cannot hold spec edits for review`;
     case "shell_failed":
       return `could not ask the login shell for the tool paths: ${e.message}`;
   }

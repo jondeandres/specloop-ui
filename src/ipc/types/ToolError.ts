@@ -4,4 +4,4 @@
  * Why tool resolution failed. Each case names the setting to fix so the
  * settings panel can tell the user exactly what to change.
  */
-export type ToolError = { "kind": "missing_tool", tool: string, setting: string, } | { "kind": "node_too_old", found: string, minimum: number, setting: string, } | { "kind": "shell_failed", message: string, };
+export type ToolError = { "kind": "missing_tool", tool: string, setting: string, } | { "kind": "node_too_old", found: string, minimum: number, setting: string, } | { "kind": "claude_too_old", found: string, minimum: string, setting: string, } | { "kind": "shell_failed", message: string, };

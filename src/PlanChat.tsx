@@ -202,7 +202,8 @@ export default function PlanChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
 
-  const empty = messages.length === 0 && streaming === null && !busy;
+  // A failed first turn (e.g. claude too old) must still show its error.
+  const empty = messages.length === 0 && streaming === null && !busy && error === null;
   // While the agent waits on a question (R9) it has stopped streaming, so an
   // empty streaming bubble (just a caret) would read as a stuck turn. Show the
   // streaming bubble only when it has text, or when no question is pending.

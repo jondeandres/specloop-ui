@@ -24,6 +24,11 @@ use ts_rs::TS;
 /// Minimum supported Node major version.
 const MIN_NODE_MAJOR: u32 = 20;
 
+/// Minimum supported Claude Code version (ADR-013 amendment, D018): the oldest
+/// verified to honor `onFailure` on hook matchers, which the plan session's spec
+/// hold needs. An older claude makes the SDK refuse every plan session.
+pub const MIN_CLAUDE_VERSION: &str = "2.1.337";
+
 /// The setting key for each tool override (also the name shown in errors).
 pub const NODE_SETTING: &str = "node";
 pub const CLAUDE_SETTING: &str = "claude";
@@ -98,6 +103,13 @@ pub enum ToolError {
         minimum: u32,
         setting: String,
     },
+    /// `claude` was found but is older than [`MIN_CLAUDE_VERSION`] (or its
+    /// version could not be read: `found` is then `"unknown"`).
+    ClaudeTooOld {
+        found: String,
+        minimum: String,
+        setting: String,
+    },
     /// The login shell could not be run or produced unreadable output.
     ShellFailed { message: String },
 }
@@ -116,6 +128,10 @@ impl std::fmt::Display for ToolError {
             } => write!(
                 f,
                 "node {found} is too old (need >= {minimum}): set a newer node in Settings (\"{setting}\")"
+            ),
+            ToolError::ClaudeTooOld { found, minimum, .. } => write!(
+                f,
+                "Update Claude Code to ≥ {minimum} (found {found}): older versions cannot hold spec edits for review"
             ),
             ToolError::ShellFailed { message } => {
                 write!(f, "could not ask the login shell for the tool paths: {message}")
@@ -178,6 +194,68 @@ pub fn resolve(overrides: &ToolOverrides, query: &ShellQuery) -> Result<ToolPath
     }
 
     Ok(ToolPaths { node, claude })
+}
+
+/// Parse `X.Y.Z` from the start of `claude --version` output such as
+/// `2.1.337 (Claude Code)`. Returns `None` if it does not look like a version.
+fn parse_semver(version: &str) -> Option<(u32, u32, u32)> {
+    let token = version.split_whitespace().next()?.trim_start_matches('v');
+    let mut parts = token.split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// Check a `claude --version` output against [`MIN_CLAUDE_VERSION`]. `None`
+/// (the version could not be obtained) fails closed, like an old claude.
+pub fn check_claude_version(version: Option<&str>) -> Result<(), ToolError> {
+    let minimum = parse_semver(MIN_CLAUDE_VERSION).expect("MIN_CLAUDE_VERSION is X.Y.Z");
+    let found = version.and_then(parse_semver);
+    match found {
+        Some(v) if v >= minimum => Ok(()),
+        _ => Err(ToolError::ClaudeTooOld {
+            found: found
+                .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+                .unwrap_or_else(|| "unknown".to_string()),
+            minimum: MIN_CLAUDE_VERSION.to_string(),
+            setting: CLAUDE_SETTING.to_string(),
+        }),
+    }
+}
+
+/// [`resolve`], then check the resolved claude's version. `claude_version` is
+/// injected (the real one runs `claude --version`, see [`query_claude_version`])
+/// so the check is unit-tested without a real claude.
+pub fn resolve_checked(
+    overrides: &ToolOverrides,
+    query: &ShellQuery,
+    claude_version: impl FnOnce(&ToolPaths) -> Option<String>,
+) -> Result<ToolPaths, ToolError> {
+    let paths = resolve(overrides, query)?;
+    check_claude_version(claude_version(&paths).as_deref())?;
+    Ok(paths)
+}
+
+/// Run `<claude> --version` with the resolved node's directory first on PATH
+/// (an npm-installed claude may be a `#!/usr/bin/env node` script, and a
+/// Finder-launched app has a minimal PATH). `None` if it cannot be run.
+pub fn query_claude_version(paths: &ToolPaths) -> Option<String> {
+    let node_dir = std::path::Path::new(&paths.node).parent()?;
+    let path = match std::env::var_os("PATH") {
+        Some(existing) => {
+            let mut dirs = vec![node_dir.to_path_buf()];
+            dirs.extend(std::env::split_paths(&existing));
+            std::env::join_paths(dirs).ok()?
+        }
+        None => node_dir.as_os_str().to_owned(),
+    };
+    let output = Command::new(&paths.claude)
+        .arg("--version")
+        .env("PATH", path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// Resolve one tool: a non-empty override wins; otherwise the shell result; a
@@ -321,6 +399,88 @@ mod tests {
             }
             other => panic!("expected NodeTooOld, got {other:?}"),
         }
+    }
+
+    fn ok_query() -> ShellQuery {
+        q(Some("/usr/bin/node"), Some("/usr/bin/claude"), Some("v20.18.1"))
+    }
+
+    #[test]
+    fn claude_at_or_above_the_minimum_resolves() {
+        for v in ["2.1.337 (Claude Code)", "2.1.400 (Claude Code)", "2.2.0", "3.0.0 (Claude Code)"] {
+            let paths = resolve_checked(&ToolOverrides::default(), &ok_query(), |_| Some(v.to_string()));
+            assert!(paths.is_ok(), "{v} should be accepted: {paths:?}");
+        }
+    }
+
+    #[test]
+    fn claude_below_the_minimum_is_a_typed_error_saying_update() {
+        let err = resolve_checked(&ToolOverrides::default(), &ok_query(), |_| {
+            Some("2.1.197 (Claude Code)".to_string())
+        })
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ToolError::ClaudeTooOld {
+                found: "2.1.197".to_string(),
+                minimum: MIN_CLAUDE_VERSION.to_string(),
+                setting: CLAUDE_SETTING.to_string(),
+            }
+        );
+        // The Plan chat shows this Display text instead of the SDK startup error.
+        assert!(err.to_string().starts_with(&format!("Update Claude Code to \u{2265} {MIN_CLAUDE_VERSION}")));
+        assert!(err.to_string().contains("found 2.1.197"));
+    }
+
+    #[test]
+    fn an_unreadable_claude_version_fails_closed() {
+        for v in [None, Some("garbage".to_string()), Some(String::new())] {
+            let err = resolve_checked(&ToolOverrides::default(), &ok_query(), |_| v.clone()).unwrap_err();
+            assert!(
+                matches!(&err, ToolError::ClaudeTooOld { found, .. } if found == "unknown"),
+                "{v:?} → {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_claude_version_check_runs_on_the_resolved_override_path() {
+        let overrides = ToolOverrides {
+            node: String::new(),
+            claude: "/opt/custom/claude".to_string(),
+        };
+        let mut seen = None;
+        let _ = resolve_checked(&overrides, &ok_query(), |p| {
+            seen = Some(p.claude.clone());
+            Some("2.1.337".to_string())
+        })
+        .unwrap();
+        assert_eq!(seen.as_deref(), Some("/opt/custom/claude"));
+    }
+
+    #[test]
+    fn a_resolution_error_wins_over_the_version_check() {
+        let query = q(Some("/usr/bin/node"), None, Some("v20.0.0"));
+        let err = resolve_checked(&ToolOverrides::default(), &query, |_| panic!("not called")).unwrap_err();
+        assert!(matches!(err, ToolError::MissingTool { .. }));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn queries_the_version_from_a_fake_claude_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("specloop-claude-ver-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let claude = dir.join("claude");
+        fs::write(&claude, "#!/bin/sh\necho '2.1.197 (Claude Code)'\n").unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = ToolPaths {
+            node: dir.join("node").to_string_lossy().into_owned(),
+            claude: claude.to_string_lossy().into_owned(),
+        };
+        assert_eq!(query_claude_version(&paths).as_deref(), Some("2.1.197 (Claude Code)"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

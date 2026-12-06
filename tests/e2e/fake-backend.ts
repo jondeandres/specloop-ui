@@ -299,12 +299,39 @@ const workspaceOverrides = new Map<string, Workspace>();
 // are the persisted `settings` rows. `resolveToolSettings` mirrors the Rust
 // `tools::resolve` (override wins; else the shell result; node must be >= 20).
 const MIN_NODE_MAJOR = 20;
-type FakeShellQuery = { node: string | null; claude: string | null; nodeVersion: string | null };
+// `claudeVersion` stands in for `claude --version` (ADR-013 amendment); it must
+// be >= MIN_CLAUDE_VERSION, mirroring `tools::check_claude_version`.
+const MIN_CLAUDE_VERSION = "2.1.337";
+type FakeShellQuery = {
+  node: string | null;
+  claude: string | null;
+  nodeVersion: string | null;
+  claudeVersion: string | null;
+};
 const defaultShellQuery = (): FakeShellQuery => ({
   node: "/usr/local/bin/node",
   claude: "/usr/local/bin/claude",
   nodeVersion: "v20.18.1",
+  claudeVersion: "2.1.337 (Claude Code)",
 });
+
+function parseSemver(version: string | null): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "");
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function claudeTooOld(version: string | null): ToolSettings["error"] {
+  const found = parseSemver(version);
+  const min = parseSemver(MIN_CLAUDE_VERSION)!;
+  const cmp = found ? found[0] - min[0] || found[1] - min[1] || found[2] - min[2] : -1;
+  if (cmp >= 0) return null;
+  return {
+    kind: "claude_too_old",
+    found: found ? found.join(".") : "unknown",
+    minimum: MIN_CLAUDE_VERSION,
+    setting: "claude",
+  };
+}
 let shellQuery: FakeShellQuery = defaultShellQuery();
 let toolOverrides = { node: "", claude: "" };
 
@@ -351,6 +378,8 @@ function resolveToolSettings(): ToolSettings {
         };
       }
     }
+    const tooOld = claudeTooOld(shellQuery.claudeVersion);
+    if (tooOld) return { overrides, paths: null, error: tooOld };
     return { overrides, paths: { node, claude }, error: null };
   } catch (e) {
     return { overrides, paths: null, error: e as ToolSettings["error"] };
@@ -474,6 +503,13 @@ export function handleCommand(cmd: string, args?: Record<string, unknown>): unkn
       return loadFeed().entries[project] ?? [];
     }
     case "send_plan_chat": {
+      // Like Rust, a turn needs resolved tools; a too-old claude fails it with
+      // the Display text (the Plan chat shows it instead of the SDK error).
+      const tools = resolveToolSettings();
+      if (tools.error?.kind === "claude_too_old") {
+        const e = tools.error;
+        throw `Update Claude Code to ≥ ${e.minimum} (found ${e.found}): older versions cannot hold spec edits for review`;
+      }
       const project = String(args?.project ?? "");
       const text = String(args?.text ?? "");
       const store = loadChat();

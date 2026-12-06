@@ -24,7 +24,7 @@ use protocol::{
 use registry::{ProjectEntry, Store};
 use supervisor::{SpawnConfig, Supervisor, SupervisorEvent};
 use theme::{Theme, THEME_SETTING};
-use tools::{ShellQuery, ToolOverrides, ToolSettings, CLAUDE_SETTING, NODE_SETTING};
+use tools::{ShellQuery, ToolError, ToolOverrides, ToolPaths, ToolSettings, CLAUDE_SETTING, NODE_SETTING};
 use watcher::WatcherSet;
 
 /// App data dir filename for the SQLite store (ADR-005).
@@ -170,6 +170,8 @@ struct AppState {
     /// cached (ADR-007): one shell spawn, not one per settings read. A settings
     /// override still wins over this when resolving.
     shell_query: ShellQuery,
+    /// `claude --version` output per (claude path, mtime); `None` = could not run.
+    claude_versions: Mutex<HashMap<(String, Option<std::time::SystemTime>), Option<String>>>,
     /// The one agent sidecar (ADR-008), started lazily on the first plan turn.
     supervisor: Mutex<Option<Supervisor>>,
     /// Per-session accumulator of the assistant's streamed text, so the full
@@ -287,8 +289,27 @@ fn resolve_tool_settings(state: &AppState) -> Result<ToolSettings, String> {
                 .unwrap_or_default(),
         }
     };
-    let result = tools::resolve(&overrides, &state.shell_query);
+    let result = resolve_checked_tools(state, &overrides);
     Ok(ToolSettings::from_resolution(overrides, result))
+}
+
+/// Resolve the tools and require a Claude Code >= `tools::MIN_CLAUDE_VERSION`
+/// (ADR-013 amendment), so the Plan chat and Settings show "Update Claude Code"
+/// instead of the SDK's startup error. `claude --version` is cached per
+/// (path, mtime): one spawn per binary, re-run after claude is updated.
+fn resolve_checked_tools(state: &AppState, overrides: &ToolOverrides) -> Result<ToolPaths, ToolError> {
+    tools::resolve_checked(overrides, &state.shell_query, |paths| {
+        let mtime = std::fs::metadata(&paths.claude).and_then(|m| m.modified()).ok();
+        let key = (paths.claude.clone(), mtime);
+        if let Some(v) = state.claude_versions.lock().ok()?.get(&key) {
+            return v.clone();
+        }
+        let version = tools::query_claude_version(paths);
+        if let Ok(mut cache) = state.claude_versions.lock() {
+            cache.insert(key, version.clone());
+        }
+        version
+    })
 }
 
 /// Current tool settings: the overrides plus the resolved paths (or the error).
@@ -632,7 +653,7 @@ fn send_plan_chat(
             node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
             claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
         };
-        let claude_path = tools::resolve(&overrides, &state.shell_query)
+        let claude_path = resolve_checked_tools(state.inner(), &overrides)
             .map_err(|e| e.to_string())?
             .claude;
         let resume = chat::get_session(&store, &project).map_err(|e| e.to_string())?;
@@ -805,7 +826,7 @@ fn start_run(
             node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
             claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
         };
-        tools::resolve(&overrides, &state.shell_query)
+        resolve_checked_tools(state.inner(), &overrides)
             .map_err(|e| e.to_string())?
             .claude
     };
@@ -861,7 +882,7 @@ fn start_unblock(
             node: store.get_setting(NODE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
             claude: store.get_setting(CLAUDE_SETTING).map_err(|e| e.to_string())?.unwrap_or_default(),
         };
-        tools::resolve(&overrides, &state.shell_query)
+        resolve_checked_tools(state.inner(), &overrides)
             .map_err(|e| e.to_string())?
             .claude
     };
@@ -1004,6 +1025,7 @@ pub fn run() {
                 store,
                 watchers: Mutex::new(watchers),
                 shell_query,
+                claude_versions: Mutex::new(HashMap::new()),
                 supervisor: Mutex::new(None),
                 pending: Arc::new(Mutex::new(HashMap::new())),
                 run_seq: Arc::new(Mutex::new(HashMap::new())),

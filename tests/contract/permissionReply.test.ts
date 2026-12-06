@@ -8,15 +8,20 @@
 // `updatedInput` optional, so the sidecar compiled but every bare allow broke at
 // runtime (a fresh plan chat could not create docs/spec.md nor Write any file).
 //
-// This test drives every allow/deny the sidecar's policies can return through a
-// schema mirroring the CLI's reply validation (updatedInput REQUIRED on allow) and
-// asserts they all pass — and that a bare allow fails the same schema, so the shape
-// the CLI rejects can never come back.
+// This test drives every allow/deny the sidecar's canUseTool policy can return
+// through a schema mirroring the CLI's reply validation (updatedInput REQUIRED on
+// allow) and asserts they all pass — and that a bare allow fails the same schema,
+// so the shape the CLI rejects can never come back.
+//
+// Spec edits are decided by the PreToolUse spec-hold hook instead (task 034,
+// ADR-013), so its outputs are checked against the hook-output shape: `{}` (no
+// decision) or `hookSpecificOutput` with hookEventName "PreToolUse" and a
+// permissionDecision allow/deny (deny with a non-empty reason).
 
 import { expect, test } from "vitest";
 
 import { createQuestionController, type PermissionResult } from "../../sidecar/src/policy/questions";
-import { createProposalController } from "../../sidecar/src/policy/specProposal";
+import { createSpecHoldController } from "../../sidecar/src/policy/specHold";
 
 /**
  * A reply the CLI accepts (mirrors the control-protocol union AND the extra
@@ -72,44 +77,71 @@ test("question policy — every reply satisfies the schema", async () => {
   expect(answered).toMatchObject({ behavior: "allow" });
 });
 
-test("spec-proposal policy — every reply satisfies the schema", async () => {
-  const controller = createProposalController(
+/** A PreToolUse hook output the CLI accepts: no decision, or a well-formed allow/deny. */
+function validateHookOutput(output: unknown): { ok: true } | { ok: false; reason: string } {
+  if (typeof output !== "object" || output === null) return { ok: false, reason: "not an object" };
+  const o = output as Record<string, unknown>;
+  if (Object.keys(o).length === 0) return { ok: true };
+  const h = o.hookSpecificOutput as Record<string, unknown> | undefined;
+  if (typeof h !== "object" || h === null) return { ok: false, reason: "no hookSpecificOutput" };
+  if (h.hookEventName !== "PreToolUse") return { ok: false, reason: "hookEventName is not PreToolUse" };
+  if (h.permissionDecision === "allow") return { ok: true };
+  if (h.permissionDecision === "deny") {
+    if (typeof h.permissionDecisionReason !== "string" || h.permissionDecisionReason.length === 0) {
+      return { ok: false, reason: "deny without a reason" };
+    }
+    return { ok: true };
+  }
+  return { ok: false, reason: `unknown permissionDecision ${String(h.permissionDecision)}` };
+}
+
+test("the hook schema rejects a deny without a reason", () => {
+  const bad = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "" } };
+  expect(validateHookOutput(bad).ok).toBe(false);
+});
+
+test("spec-hold hook — every output satisfies the hook schema", async () => {
+  const controller = createSpecHoldController(
     () => {},
     () => "# Spec\n",
   );
+  const hook = (tool_name: string, tool_input: unknown) => controller.hook({ tool_name, tool_input });
 
-  // Bash that does not touch the spec → allow (input echoed).
-  const bashOk = await controller.canUseTool("Bash", { command: "ls" });
-  expect(validateReply(bashOk)).toEqual({ ok: true });
-  expect(bashOk).toEqual({ behavior: "allow", updatedInput: { command: "ls" } });
+  // No decision for tools the hold does not concern.
+  for (const [tool, input] of [
+    ["Bash", { command: "ls" }],
+    ["Bash", { command: "cat docs/spec.md" }],
+    ["Read", { file_path: "README.md" }],
+    ["Edit", { file_path: "docs/other.md", old_string: "a", new_string: "b" }],
+  ] as const) {
+    const out = await hook(tool, input);
+    expect(validateHookOutput(out)).toEqual({ ok: true });
+    expect(out).toEqual({});
+  }
 
-  // Bash that writes the spec → deny (ADR-003).
-  const bashDeny = await controller.canUseTool("Bash", { command: "echo x > docs/spec.md" });
-  expect(validateReply(bashDeny)).toEqual({ ok: true });
-  expect(bashDeny).toMatchObject({ behavior: "deny" });
+  // Bash that writes the spec → deny (ADR-003/013).
+  const bashDeny = await hook("Bash", { command: "echo x > docs/spec.md" });
+  expect(validateHookOutput(bashDeny)).toEqual({ ok: true });
+  expect(bashDeny).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
 
-  // A non-Edit/Write tool → allow (input echoed).
-  const other = await controller.canUseTool("Read", { file_path: "README.md" });
-  expect(validateReply(other)).toEqual({ ok: true });
-  expect(other).toEqual({ behavior: "allow", updatedInput: { file_path: "README.md" } });
-
-  // An Edit that does NOT target the spec → allow (input echoed).
-  const editOther = await controller.canUseTool("Edit", { file_path: "docs/other.md", old_string: "a", new_string: "b" });
-  expect(validateReply(editOther)).toEqual({ ok: true });
-  expect(editOther).toMatchObject({ behavior: "allow", updatedInput: { file_path: "docs/other.md" } });
-
-  // An Edit targeting the spec is held; accepting echoes the original input.
-  const specInput = { file_path: "docs/spec.md", old_string: "Spec", new_string: "Spec v2" };
-  const held = controller.canUseTool("Edit", specInput);
+  // A held spec Edit, accepted → allow.
+  const held = hook("Edit", { file_path: "docs/spec.md", old_string: "Spec", new_string: "Spec v2" });
   controller.decide(true, "");
   const accepted = await held;
-  expect(validateReply(accepted)).toEqual({ ok: true });
-  expect(accepted).toEqual({ behavior: "allow", updatedInput: specInput });
+  expect(validateHookOutput(accepted)).toEqual({ ok: true });
+  expect(accepted).toMatchObject({ hookSpecificOutput: { permissionDecision: "allow" } });
 
-  // Rejecting a spec edit → deny with the reject message.
-  const held2 = controller.canUseTool("Write", { file_path: "docs/spec.md", content: "new" });
+  // A held spec Write, rejected → deny with the reject message.
+  const held2 = hook("Write", { file_path: "docs/spec.md", content: "new" });
   controller.decide(false, "");
   const rejected = await held2;
-  expect(validateReply(rejected)).toEqual({ ok: true });
-  expect(rejected).toMatchObject({ behavior: "deny" });
+  expect(validateHookOutput(rejected)).toEqual({ ok: true });
+  expect(rejected).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+
+  // A held spec edit whose turn is cancelled → deny.
+  const held3 = hook("Write", { file_path: "docs/spec.md", content: "new" });
+  controller.abort();
+  const aborted = await held3;
+  expect(validateHookOutput(aborted)).toEqual({ ok: true });
+  expect(aborted).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
 });

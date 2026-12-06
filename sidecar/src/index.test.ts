@@ -29,6 +29,22 @@ async function flush(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
 }
 
+// The spec-hold PreToolUse hook output shape (ADR-013): a permission decision or
+// an empty object (no decision). These two helpers let the fake query fire the
+// registered hook and read its decision the way the SDK would.
+type HookOut = { hookSpecificOutput?: { permissionDecision: "allow" | "deny"; permissionDecisionReason: string } };
+
+function callSpecHold(options: unknown, toolName: string, toolInput: Record<string, unknown>): Promise<HookOut> {
+  const hooks = (options as { hooks?: { PreToolUse: { hooks: Array<(i: { tool_name: string; tool_input: unknown }, id: string | undefined, o: { signal: AbortSignal }) => Promise<HookOut>> }[] } }).hooks!;
+  return hooks.PreToolUse[0].hooks[0]({ tool_name: toolName, tool_input: toolInput }, "tool-1", { signal: new AbortController().signal });
+}
+
+function decisionText(result: HookOut): string {
+  const d = result.hookSpecificOutput;
+  if (!d) return "no decision";
+  return d.permissionDecision === "allow" ? "allowed" : `denied: ${d.permissionDecisionReason}`;
+}
+
 describe("sidecar handler", () => {
   test("announces ready (sessionless) on startup", () => {
     const out: Envelope[] = [];
@@ -110,17 +126,16 @@ describe("sidecar handler", () => {
   });
 
   test("routes a spec proposal out and the host's accept back into the turn", async () => {
-    // A query that, mid-turn, calls canUseTool for an Edit on the spec and
-    // streams whether it was allowed, then finishes.
+    // A query that, mid-turn, fires the spec-hold PreToolUse hook for an Edit on
+    // the spec (the hold moved from canUseTool to a hook, ADR-013) and streams
+    // the hook's permission decision, then finishes.
     const query: QueryFn = async function* (params) {
-      const canUseTool = (params.options as { canUseTool?: (t: string, i: Record<string, unknown>) => Promise<{ behavior: string; message?: string }> }).canUseTool!;
-      const result = await canUseTool("Edit", {
+      const result = await callSpecHold(params.options, "Edit", {
         file_path: "docs/spec.md",
         old_string: "old",
         new_string: "new",
       });
-      const text = result.behavior === "allow" ? "allowed" : `denied: ${result.message}`;
-      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text } } };
+      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text: decisionText(result) } } };
       yield { type: "result", subtype: "success", session_id: "s1" };
     };
 
@@ -149,10 +164,8 @@ describe("sidecar handler", () => {
 
   test("a rejected spec proposal denies the edit with the host's message", async () => {
     const query: QueryFn = async function* (params) {
-      const canUseTool = (params.options as { canUseTool?: (t: string, i: Record<string, unknown>) => Promise<{ behavior: string; message?: string }> }).canUseTool!;
-      const result = await canUseTool("Write", { file_path: "/ws/docs/spec.md", content: "whole new spec" });
-      const text = result.behavior === "allow" ? "allowed" : `denied: ${result.message}`;
-      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text } } };
+      const result = await callSpecHold(params.options, "Write", { file_path: "/ws/docs/spec.md", content: "whole new spec" });
+      yield { type: "stream_event", session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text: decisionText(result) } } };
       yield { type: "result", subtype: "success", session_id: "s1" };
     };
 

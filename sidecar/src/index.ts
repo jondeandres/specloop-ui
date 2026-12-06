@@ -92,7 +92,16 @@ export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: Ma
       // host replies (answer / proposal_decision) on the same id (R4/R9).
       const policy = createPlanPolicy(emit, makeReadFile(env.payload.cwd));
       if (session) inFlight.set(session, { controller, policy });
-      void runPlanTurn(queryFn, env.payload, emit, controller, policy.canUseTool).finally(() => {
+      // canUseTool holds AskUserQuestion (R9); the spec hold is a PreToolUse hook
+      // so the workspace's `Edit(docs/**)` allow cannot bypass it (R4, ADR-013).
+      void runPlanTurn(
+        queryFn,
+        env.payload,
+        emit,
+        controller,
+        policy.questions.canUseTool,
+        policy.proposals.hook,
+      ).finally(() => {
         if (session && inFlight.get(session)?.controller === controller) inFlight.delete(session);
       });
     } else if (env.type === "answer") {

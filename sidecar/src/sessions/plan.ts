@@ -18,6 +18,7 @@
 import type { Message } from "../protocol/codec.js";
 import type { ChatPayload } from "../protocol/ChatPayload.js";
 import type { CanUseToolFn } from "../policy/questions.js";
+import type { PreToolUseInput, SpecHoldOutput } from "../policy/specHold.js";
 
 /**
  * The slice of the SDK's `query()` the plan session relies on: called with a
@@ -27,6 +28,35 @@ import type { CanUseToolFn } from "../policy/questions.js";
  * that only adds fields cannot break the build.
  */
 export type QueryFn = (params: { prompt: string; options: QueryOptions }) => AsyncIterable<SdkMessage>;
+
+/**
+ * The spec-hold `PreToolUse` hook callback, in the SDK's `HookCallback` shape
+ * (ADR-013). Typed structurally so a minor SDK bump cannot break the build. The
+ * host holds the decision; the callback may wait a long time, so the matcher's
+ * timeout is generous (see {@link SPEC_HOLD_TIMEOUT_SECONDS}).
+ */
+export type SpecHoldHookFn = (
+  input: PreToolUseInput,
+  toolUseId: string | undefined,
+  options: { signal: AbortSignal },
+) => Promise<SpecHoldOutput>;
+
+/** A `PreToolUse` hook matcher the plan session registers (SDK `HookCallbackMatcher`). */
+export interface HookMatcher {
+  matcher: string;
+  hooks: SpecHoldHookFn[];
+  timeout: number;
+  /** "block": a hook that throws or times out blocks the tool, never allows it. */
+  onFailure: "block";
+}
+
+/**
+ * How long (seconds) the spec-hold hook may wait for the user's accept/reject
+ * before the matcher times out. A day: approval is a human decision and a
+ * timed-out hook blocks the edit (`onFailure: "block"`), so a long window is
+ * safe and just avoids falsely failing a slow-to-answer user.
+ */
+export const SPEC_HOLD_TIMEOUT_SECONDS = 24 * 60 * 60;
 
 /** The `query()` options the plan session sets (ADR-001). */
 export interface QueryOptions {
@@ -39,6 +69,11 @@ export interface QueryOptions {
   permissionMode: "default" | "auto";
   /** Holds `AskUserQuestion` for the user (R9); allows every other tool. */
   canUseTool?: CanUseToolFn;
+  /**
+   * Programmatic hooks. The plan session registers the spec-hold `PreToolUse`
+   * hook here (ADR-013) so the hold runs before the workspace's allow rules.
+   */
+  hooks?: { PreToolUse: HookMatcher[] };
   resume?: string;
   abortController: AbortController;
 }
@@ -65,6 +100,7 @@ export function planOptions(
   payload: ChatPayload,
   abortController: AbortController,
   canUseTool?: CanUseToolFn,
+  specHold?: SpecHoldHookFn,
 ): QueryOptions {
   const options: QueryOptions = {
     cwd: payload.cwd,
@@ -75,6 +111,20 @@ export function planOptions(
     abortController,
   };
   if (canUseTool) options.canUseTool = canUseTool;
+  if (specHold) {
+    // Register the spec hold before the workspace's allow rules (ADR-013).
+    // onFailure "block" so a failed/timed-out hook never lets a spec edit through.
+    options.hooks = {
+      PreToolUse: [
+        {
+          matcher: "Edit|Write|MultiEdit|Bash",
+          hooks: [specHold],
+          timeout: SPEC_HOLD_TIMEOUT_SECONDS,
+          onFailure: "block",
+        },
+      ],
+    };
+  }
   if (payload.resume) options.resume = payload.resume;
   return options;
 }
@@ -98,8 +148,9 @@ export async function runPlanTurn(
   emit: (message: Message) => void,
   abortController: AbortController = new AbortController(),
   canUseTool?: CanUseToolFn,
+  specHold?: SpecHoldHookFn,
 ): Promise<void> {
-  const options = planOptions(payload, abortController, canUseTool);
+  const options = planOptions(payload, abortController, canUseTool, specHold);
   let sessionId: string | undefined;
   try {
     for await (const message of query({ prompt: payload.text, options })) {

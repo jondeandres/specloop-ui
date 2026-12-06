@@ -1,16 +1,19 @@
-// Smoke test (R2/R4/R9, design.md §Validation, ADR-012): start the REAL agent
-// sidecar with the REAL `claude` and drive three short exchanges in a throwaway
-// workspace over the real wire protocol (JSON-line Envelopes over stdio). Not part
+// Smoke test (R2/R4/R9, design.md §Validation, ADR-012/013): start the REAL
+// agent sidecar with the REAL `claude` and drive short exchanges in a throwaway
+// workspace over the real wire protocol (JSON-line Envelopes over stdio). The
+// workspace's `.claude/settings.json` allows `Edit(docs/**)` like the plugin's,
+// so exchange C proves the spec hold survives an allow rule (ADR-013). Not part
 // of `pnpm test:all` (it needs a working `claude` and network); run it with
 // `pnpm test:smoke`.
 //
-// The sidecar's canUseTool paths (plan turn, AskUserQuestion, spec-edit approval)
-// were otherwise only exercised against recorded/fake streams; this is the one
-// check that they behave against the real SDK. The three exchanges:
+// The sidecar's agent paths (plan turn, AskUserQuestion, spec-edit approval) were
+// otherwise only exercised against recorded/fake streams; this is the one check
+// that they behave against the real SDK. The exchanges:
 //   A. plan       — one chat; expect ≥1 chat_delta and a chat_done with a session id.
 //   B. question   — a prompt that makes the agent call AskUserQuestion; expect a
 //                   `question`, answer it, and the turn ends with chat_done.
-//   C. proposal   — a prompt that makes the agent Edit docs/spec.md; expect a
+//   C. proposal   — a prompt that makes the agent Edit docs/spec.md; the PreToolUse
+//                   hook must hold it despite the Edit(docs/**) allow: expect a
 //                   `spec_proposal` with the right path/before/after; reject it and
 //                   assert docs/spec.md is byte-for-byte unchanged.
 //
@@ -44,9 +47,17 @@ function makeWorkspace() {
   const dir = mkdtempSync(join(tmpdir(), "specloop-smoke-"));
   mkdirSync(join(dir, "docs"), { recursive: true });
   mkdirSync(join(dir, "files"), { recursive: true });
+  mkdirSync(join(dir, ".claude"), { recursive: true });
   // A minimal workspace so the agent has a cwd and a spec to look at / edit.
   writeFileSync(join(dir, "CLAUDE.md"), "# Smoke test workspace\n");
   writeFileSync(join(dir, "docs", "spec.md"), SPEC_BEFORE);
+  // The plugin's settings allow Edit(docs/**). claude applies allow rules before
+  // canUseTool, so this is the bypass ADR-013's PreToolUse hook must close: the
+  // spec edit must still be held for approval even though the edit is allowed.
+  writeFileSync(
+    join(dir, ".claude", "settings.json"),
+    JSON.stringify({ permissions: { allow: ["Edit(docs/**)", "Write(docs/**)"] } }) + "\n",
+  );
   return dir;
 }
 

@@ -93,6 +93,24 @@ describe("plan session", () => {
     expect(options.resume).toBeUndefined();
   });
 
+  test("registers the spec-hold PreToolUse hook with onFailure block (ADR-013)", () => {
+    const specHold = async () => ({});
+    const options = planOptions(basePayload(), new AbortController(), undefined, specHold);
+    const matchers = options.hooks?.PreToolUse;
+    expect(matchers).toHaveLength(1);
+    const [matcher] = matchers!;
+    expect(matcher.matcher).toBe("Edit|Write|MultiEdit|Bash");
+    expect(matcher.hooks).toEqual([specHold]);
+    // onFailure "block" so a failed/timed-out hook never lets the edit through.
+    expect(matcher.onFailure).toBe("block");
+    expect(matcher.timeout).toBeGreaterThan(0);
+  });
+
+  test("omits hooks when no spec-hold hook is supplied", () => {
+    const options = planOptions(basePayload(), new AbortController());
+    expect(options.hooks).toBeUndefined();
+  });
+
   test("cancel aborts the turn without emitting an error", async () => {
     const query = fakeQuery(recordedStream("plan-turn.jsonl"));
     const out: Message[] = [];
