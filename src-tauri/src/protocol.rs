@@ -145,6 +145,11 @@ pub enum Message {
     /// distinct tag so the host routes it to the Implementation question area
     /// (prototype S7c), not the Plan chat. The host replies with [`Message::AnswerRun`].
     RunQuestion(QuestionPayload),
+    /// Sidecar→host: the `claude` process of the running iteration (run or
+    /// unblock session) and the log it records to (ADR-014). If the sidecar
+    /// crashes, the host kills that orphaned process tree and names the log in
+    /// the run's error. `pid` is `None` when the sidecar could not find it.
+    ClaudeProcess(ClaudeProcessPayload),
     /// Host→sidecar: the user's answer to a pending run question (R9). The sidecar
     /// hands it back to the SDK so the iteration continues.
     AnswerRun(AnswerPayload),
@@ -354,6 +359,17 @@ pub struct RunWaitingPayload {
     pub reason: String,
     /// Wall clock the wait ends at, in epoch milliseconds.
     pub until: f64,
+}
+
+/// Payload of [`Message::ClaudeProcess`] (ADR-014).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../sidecar/src/protocol/")]
+pub struct ClaudeProcessPayload {
+    /// The iteration's `claude` process id, if the sidecar found it.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// Workspace-relative path of the iteration's SDK log.
+    pub log_path: String,
 }
 
 /// Payload of [`Message::RunEnded`]: the run finished for any reason.
@@ -581,6 +597,29 @@ mod tests {
         assert_eq!(value["payload"]["kind"], "validator");
         assert_eq!(value["payload"]["detail"], "VERDICT: PASS");
         assert_eq!(Envelope::from_line(&line).unwrap(), env);
+    }
+
+    #[test]
+    fn round_trips_a_claude_process_envelope() {
+        let env = Envelope::new(
+            "run-1",
+            Some("/ws/p".to_string()),
+            Message::ClaudeProcess(ClaudeProcessPayload {
+                pid: Some(4242),
+                log_path: "files/logs/x-iter1.jsonl".to_string(),
+            }),
+        );
+        let line = env.to_line().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "claude_process");
+        assert_eq!(value["payload"]["pid"], 4242);
+        assert_eq!(Envelope::from_line(&line).unwrap(), env);
+        // A missing pid decodes as None.
+        let no_pid = r#"{"v":1,"id":"r","session":"/ws/p","type":"claude_process","payload":{"log_path":"l"}}"#;
+        match Envelope::from_line(no_pid).unwrap().message {
+            Message::ClaudeProcess(p) => assert_eq!(p.pid, None),
+            other => panic!("expected claude_process, got {other:?}"),
+        }
     }
 
     #[test]

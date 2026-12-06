@@ -23,7 +23,7 @@ import { createPlanPolicy, type PlanPolicy } from "./policy/plan.js";
 import type { ReadFileFn } from "./policy/specProposal.js";
 import { runLoop } from "./loop/runner.js";
 import type { RunQuestionController } from "./loop/questions.js";
-import { productionDeps, stampFor } from "./loop/deps.js";
+import { listClaudeChildren, productionDeps, stampFor } from "./loop/deps.js";
 import { startUnblock } from "./sessions/unblock.js";
 
 /** Where the sidecar's handler sends envelope lines (stdout in production). */
@@ -149,7 +149,7 @@ export function createHandler(queryFn: QueryFn, sink: LineSink, makeReadFile: Ma
       if (!session || runs.has(session)) return env;
       const emit = (message: Message) => emitFor(env.id, session, message);
       const stamp = stampFor(Date.now());
-      const unblock = startUnblock(queryFn, env.payload, emit, stamp);
+      const unblock = startUnblock(queryFn, env.payload, emit, stamp, listClaudeChildren);
       const stop = new AbortController();
       const slot = { stop, questions: unblock.questions };
       runs.set(session, slot);

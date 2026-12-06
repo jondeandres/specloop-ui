@@ -817,6 +817,15 @@ export function setExternalLock(pid: number | null): void {
   externalLock = pid;
 }
 
+/**
+ * Simulate the sidecar crashing under a run (ADR-014): emit what the Rust
+ * backend emits on a sidecar exit — `run-ended` with the crash reason. A paused
+ * `run-question` step is simply abandoned, as the dead sidecar's was.
+ */
+export async function emitSidecarCrash(project: string, reason: string): Promise<void> {
+  await emitEvent("run-ended", { project, reason });
+}
+
 /** Script the next `start_unblock` session's `run-*` event sequence (R9, S7d). */
 export function setNextUnblock(steps: RunStep[]): void {
   nextUnblockSteps = steps;

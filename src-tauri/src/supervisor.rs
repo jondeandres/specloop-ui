@@ -48,8 +48,9 @@ pub enum SupervisorEvent {
     /// A protocol message decoded from the sidecar's stdout.
     Message(Envelope),
     /// The sidecar process exited (crash or clean). Carries the restart count so
-    /// far so the caller can stop restarting after too many failures.
-    Exited { restarts: usize },
+    /// far so the caller can stop restarting after too many failures, and the
+    /// dead process's id (ADR-014: a `files/loop.pid` naming it is stale).
+    Exited { restarts: usize, pid: Option<u32> },
 }
 
 /// Max consecutive restarts before the supervisor gives up and emits a fatal
@@ -167,6 +168,7 @@ fn run_monitor<F>(
             *stdin_slot.lock().unwrap() = Some(si);
         }
         let stdout = child.stdout.take();
+        let pid = Some(child.id());
         *child_slot.lock().unwrap() = Some(child);
 
         // Pump stdout lines → decoded messages until the pipe closes (the child
@@ -202,7 +204,7 @@ fn run_monitor<F>(
         }
 
         restarts += 1;
-        on_event(SupervisorEvent::Exited { restarts });
+        on_event(SupervisorEvent::Exited { restarts, pid });
         if restarts >= MAX_RESTARTS {
             on_event(SupervisorEvent::Message(connection_error(format!(
                 "sidecar crashed {restarts} times; giving up"

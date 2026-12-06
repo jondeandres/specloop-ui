@@ -3,7 +3,7 @@
 // Kept apart from `runner.ts` (which is pure over the injected effects) so the
 // Vitest suite never imports Node's process/child-process machinery.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { platform } from "node:process";
 
 import type { Message } from "../protocol/codec.js";
@@ -61,6 +61,25 @@ function startCaffeinate(pid: number): CaffeinateHandle | null {
   }
 }
 
+/**
+ * This process's live child PIDs whose command line contains `claudePath`
+ * (ADR-014): the `claude` sessions the SDK spawned. Empty off unix or on error.
+ */
+export function listClaudeChildren(claudePath: string): Promise<number[]> {
+  if (platform === "win32") return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile("ps", ["-A", "-o", "pid=,ppid=,command="], (err, stdout) => {
+      if (err) return resolve([]);
+      const pids: number[] = [];
+      for (const line of stdout.split("\n")) {
+        const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+        if (m && Number(m[2]) === process.pid && m[3].includes(claudePath)) pids.push(Number(m[1]));
+      }
+      resolve(pids);
+    });
+  });
+}
+
 /** Build the production dependencies for a run rooted at `cwd`. */
 export function productionDeps(cwd: string, query: QueryFn, emit: (message: Message) => void): LoopDeps {
   return {
@@ -73,5 +92,6 @@ export function productionDeps(cwd: string, query: QueryFn, emit: (message: Mess
     pid: process.pid,
     isAlive,
     startCaffeinate,
+    listClaudeChildren,
   };
 }

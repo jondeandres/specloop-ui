@@ -10,8 +10,12 @@
 const TRANSIENT =
   /API Error: (Unable to connect|Connection|Request timed out|5[0-9][0-9]|Overloaded)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|overloaded_error/;
 
-/** A usage-limit message ("You've hit your … limit"), case-insensitive. */
-const LIMIT_RE = /hit your [a-z ]*limit/i;
+/**
+ * A usage-limit message ("You've hit your … limit"), case-insensitive. Digits
+ * and hyphens are allowed between "your" and "limit" so "You've hit your 5-hour
+ * limit" matches too (as the plugin's pattern since cec1bf4).
+ */
+const LIMIT_RE = /hit your [a-z0-9 -]*limit/i;
 
 /** Whether `output` looks like a transient network/API error (retryable). */
 export function isTransientError(output: string): boolean {

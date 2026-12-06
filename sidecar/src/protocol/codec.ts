@@ -83,6 +83,7 @@ const MESSAGE_TYPES = [
   "run_question",
   "answer_run",
   "unblock_start",
+  "claude_process",
   "error",
 ] as const;
 

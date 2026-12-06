@@ -31,9 +31,18 @@ describe("usage-limit detection", () => {
   test("matches 'hit your … limit' case-insensitively", () => {
     expect(isUsageLimit("You've hit your usage limit · resets 4:40pm (Europe/Madrid)")).toBe(true);
     expect(isUsageLimit("You've HIT YOUR usage limit")).toBe(true);
-    // Faithful to the plugin's `hit your [a-z ]*limit`: digits/hyphens between
-    // "your" and "limit" don't match, and neither does unrelated output.
+    // Faithful to the plugin's `hit your [a-z0-9 -]*limit`; unrelated output
+    // does not match.
     expect(isUsageLimit("some other output")).toBe(false);
+  });
+
+  test("matches the 5-hour limit message and parses its reset", () => {
+    const message = "You've hit your 5-hour limit · resets 10:10am (Europe/Madrid)";
+    expect(isUsageLimit(message)).toBe(true);
+    // 2026-12-05 10:00 UTC = 11:00 in Madrid (UTC+1 in December), so 10:10am
+    // Madrid has passed today → tomorrow 10:10 Madrid = 09:10 UTC, + 60 s.
+    const now = Date.UTC(2026, 11, 5, 10, 0, 0);
+    expect(usageLimitResetUntil(message, now)).toBe(Date.UTC(2026, 11, 6, 9, 10, 0) + 60_000);
   });
 });
 

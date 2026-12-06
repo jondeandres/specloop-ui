@@ -66,6 +66,8 @@ export interface LoopDeps {
   isAlive: (pid: number) => boolean;
   /** Start `caffeinate -i -w <pid>`; `null` off macOS or when unavailable. */
   startCaffeinate: (pid: number) => CaffeinateHandle | null;
+  /** The sidecar's live `claude` child PIDs (ADR-014; real: a `ps` scan). Optional. */
+  listClaudeChildren?: (claudePath: string) => Promise<number[]>;
 }
 
 /** The outcome of a whole run: an exit code and the reason reported to the host. */
@@ -269,6 +271,10 @@ async function runIterationWithRetries(
         maxBudgetUsd: payload.max_budget_usd ?? undefined,
         abortController: abort,
         canUseTool,
+        onProcess: (pid, logPath) => emit({ type: "claude_process", payload: { pid, log_path: logPath } }),
+        listClaude: deps.listClaudeChildren
+          ? () => deps.listClaudeChildren!(payload.claude_path)
+          : undefined,
       },
       workspace,
       stamp,

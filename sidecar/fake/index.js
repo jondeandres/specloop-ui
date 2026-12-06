@@ -22,12 +22,19 @@
 //                                          id + session (R7 run control: the
 //                                          host routes run-* events back by
 //                                          session = project path).
+//                                          Optional `"lock": true` first writes
+//                                          the fake's own PID to
+//                                          `<cwd>/files/loop.pid` (as the real
+//                                          runner does); optional `"exit": <code>`
+//                                          exits after the events — a sidecar
+//                                          crash mid-run (ADR-014).
 //
 // Startup directives (`emit`, `exit`) run in order before stdin is read;
 // `on_chat`/`on_run` directives register a per-chat / per-run reply.
 
 import { createInterface } from "node:readline";
-import { readFileSync, writeSync } from "node:fs";
+import { readFileSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
 
 const PROTOCOL_VERSION = 1;
 
@@ -100,9 +107,11 @@ function run(scenarioPath) {
       // Emit each scripted run event in order, echoing the request's id/session
       // so the host routes them back to this project (R7).
       for (const reply of runReplies) {
+        if (reply.lock) writeFileSync(join(env.payload.cwd, "files", "loop.pid"), String(process.pid));
         for (const ev of reply.events) {
           send({ v: PROTOCOL_VERSION, id: env.id, session: env.session, type: ev.type, payload: ev.payload });
         }
+        if (reply.exit !== undefined) process.exit(reply.exit);
       }
     }
   });

@@ -57,7 +57,7 @@ function lastTask(feed: FeedEntry[]): string | null {
 function endedFrom(reason: string, lastSignal: LoopSignal | null): RunEnded {
   // The runner reports an error reason containing "error"/"exited" with the log
   // path; otherwise the stopping signal (if any) drives the banner colour.
-  const error = /exited with an error|no loop signal/i.test(reason);
+  const error = /exited with an error|no loop signal|process crashed/i.test(reason);
   return { signal: error ? null : lastSignal, reason, error };
 }
 

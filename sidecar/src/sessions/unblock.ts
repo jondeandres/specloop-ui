@@ -40,6 +40,8 @@ export function startUnblock(
   payload: ChatPayload,
   emit: (message: Message) => void,
   stamp: string,
+  /** The sidecar's live `claude` child PIDs (ADR-014); omitted in tests. */
+  listClaudeChildren?: (claudePath: string) => Promise<number[]>,
 ): UnblockSession {
   const workspace = fsWorkspace(payload.cwd);
   const feed: FeedSink = {
@@ -68,6 +70,8 @@ export function startUnblock(
       permissionMode: "default",
       abortController: abort,
       canUseTool: questions.canUseTool,
+      onProcess: (pid, logPath) => emit({ type: "claude_process", payload: { pid, log_path: logPath } }),
+      listClaude: listClaudeChildren ? () => listClaudeChildren(payload.claude_path) : undefined,
     },
     workspace,
     stamp,

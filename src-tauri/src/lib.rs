@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod comments;
+pub mod crash;
 pub mod feed;
 pub mod init;
 pub mod protocol;
@@ -182,6 +183,9 @@ struct AppState {
     /// `run_started` and used to stamp that run's feed entries so the UI can
     /// separate runs. Keyed by project path; shared with the supervisor callback.
     run_seq: Arc<Mutex<HashMap<String, i32>>>,
+    /// The runs and plan turns in flight per project, so a sidecar crash can end
+    /// them with an error (ADR-014). Shared with the supervisor callback.
+    sessions: Arc<crash::Sessions>,
 }
 
 /// Start (or replace) the watcher for `path`, emitting `WORKSPACE_CHANGED` with
@@ -400,8 +404,9 @@ fn ensure_supervisor(app: &tauri::AppHandle, state: &AppState) -> Result<(), Str
     let store = Arc::clone(&state.store);
     let pending = Arc::clone(&state.pending);
     let run_seq = Arc::clone(&state.run_seq);
+    let sessions = Arc::clone(&state.sessions);
     let supervisor = Supervisor::start(config, move |event| {
-        on_sidecar_event(&app, &store, &pending, &run_seq, event);
+        on_sidecar_event(&app, &store, &pending, &run_seq, &sessions, event);
     });
     *guard = Some(supervisor);
     Ok(())
@@ -432,6 +437,7 @@ fn apply_sidecar_message(
     store: &Arc<Mutex<Store>>,
     pending: &Arc<Mutex<HashMap<String, String>>>,
     run_seq: &Arc<Mutex<HashMap<String, i32>>>,
+    sessions: &crash::Sessions,
     env: Envelope,
 ) -> Option<FrontendEvent> {
     let project = env.session.clone()?;
@@ -456,6 +462,7 @@ fn apply_sidecar_message(
                     let _ = chat::set_session(&store, &project, &p.session_id);
                 }
             }
+            sessions.chat_ended(&project);
             Some(FrontendEvent::Done(PlanChatEnd { project, message: None }))
         }
         Message::Question(p) => Some(FrontendEvent::Question(PlanChatQuestion {
@@ -472,6 +479,7 @@ fn apply_sidecar_message(
         })),
         Message::Error(p) => {
             pending.lock().map(|mut m| m.remove(&project)).ok();
+            sessions.chat_ended(&project);
             Some(FrontendEvent::Error(PlanChatEnd {
                 project,
                 message: Some(p.message),
@@ -487,6 +495,7 @@ fn apply_sidecar_message(
                 let seq = feed::next_run_seq(&store, &project).unwrap_or(1);
                 run_seq.lock().map(|mut m| m.insert(project.clone(), seq)).ok();
             }
+            sessions.run_started(&project);
             Some(FrontendEvent::RunStarted(RunEvent { project, reason: None }))
         }
         Message::Feed(p) => {
@@ -535,10 +544,19 @@ fn apply_sidecar_message(
             reason: p.reason,
             until: p.until,
         })),
-        Message::RunEnded(p) => Some(FrontendEvent::RunEnded(RunEvent {
-            project,
-            reason: Some(p.reason),
-        })),
+        Message::RunEnded(p) => {
+            sessions.run_ended(&project);
+            Some(FrontendEvent::RunEnded(RunEvent {
+                project,
+                reason: Some(p.reason),
+            }))
+        }
+        // The iteration's claude process + log (ADR-014): remembered so a sidecar
+        // crash can kill the orphan and name the log. Nothing to show.
+        Message::ClaudeProcess(p) => {
+            sessions.claude_process(&project, p.pid, &p.log_path);
+            None
+        }
         // A mid-run `AskUserQuestion` (R9): same payload as a plan question but
         // routed to the Implementation view, not the chat. No persistence; the
         // run is held until the frontend sends `answer_run`.
@@ -560,6 +578,40 @@ fn apply_sidecar_message(
     }
 }
 
+/// The frontend events for one supervisor event. A message goes through
+/// [`apply_sidecar_message`]; a sidecar exit (ADR-014) ends every active run with
+/// the crash reason (killing its claude tree with `kill_tree` and removing a
+/// stale `files/loop.pid`) and fails every in-flight plan turn. Pure wrt Tauri.
+fn handle_supervisor_event(
+    store: &Arc<Mutex<Store>>,
+    pending: &Arc<Mutex<HashMap<String, String>>>,
+    run_seq: &Arc<Mutex<HashMap<String, i32>>>,
+    sessions: &crash::Sessions,
+    event: SupervisorEvent,
+    kill_tree: &dyn Fn(u32),
+) -> Vec<FrontendEvent> {
+    match event {
+        SupervisorEvent::Message(env) => apply_sidecar_message(store, pending, run_seq, sessions, env)
+            .into_iter()
+            .collect(),
+        SupervisorEvent::Exited { pid, .. } => {
+            let outcome = sessions.on_sidecar_exit(pid, kill_tree);
+            let mut events = Vec::new();
+            for project in outcome.failed_chats {
+                pending.lock().map(|mut m| m.remove(&project)).ok();
+                events.push(FrontendEvent::Error(PlanChatEnd {
+                    project,
+                    message: Some(format!("{} — the turn was lost. Send it again.", crash::CRASH_REASON)),
+                }));
+            }
+            for (project, reason) in outcome.ended_runs {
+                events.push(FrontendEvent::RunEnded(RunEvent { project, reason: Some(reason) }));
+            }
+            events
+        }
+    }
+}
+
 /// Forward one supervisor event to the frontend and persist finished turns. Runs
 /// on the supervisor's reader thread.
 fn on_sidecar_event(
@@ -567,48 +619,50 @@ fn on_sidecar_event(
     store: &Arc<Mutex<Store>>,
     pending: &Arc<Mutex<HashMap<String, String>>>,
     run_seq: &Arc<Mutex<HashMap<String, i32>>>,
+    sessions: &crash::Sessions,
     event: SupervisorEvent,
 ) {
-    let env = match event {
-        SupervisorEvent::Message(env) => env,
-        // A restart is internal; the UI learns of trouble from an error turn.
-        SupervisorEvent::Exited { .. } => return,
-    };
-    match apply_sidecar_message(store, pending, run_seq, env) {
-        Some(FrontendEvent::Delta(p)) => {
+    for ev in handle_supervisor_event(store, pending, run_seq, sessions, event, &crash::kill_process_tree) {
+        emit_frontend_event(app, ev);
+    }
+}
+
+/// Emit one frontend event under its event name.
+fn emit_frontend_event(app: &tauri::AppHandle, event: FrontendEvent) {
+    match event {
+        FrontendEvent::Delta(p) => {
             let _ = app.emit(PLAN_CHAT_DELTA, p);
         }
-        Some(FrontendEvent::Done(p)) => {
+        FrontendEvent::Done(p) => {
             let _ = app.emit(PLAN_CHAT_DONE, p);
         }
-        Some(FrontendEvent::Question(p)) => {
+        FrontendEvent::Question(p) => {
             let _ = app.emit(PLAN_CHAT_QUESTION, p);
         }
-        Some(FrontendEvent::Proposal(p)) => {
+        FrontendEvent::Proposal(p) => {
             let _ = app.emit(PLAN_CHAT_PROPOSAL, p);
         }
-        Some(FrontendEvent::Error(p)) => {
+        FrontendEvent::Error(p) => {
             let _ = app.emit(PLAN_CHAT_ERROR, p);
         }
-        Some(FrontendEvent::RunStarted(p)) => {
+        FrontendEvent::RunStarted(p) => {
             let _ = app.emit(RUN_STARTED, p);
         }
-        Some(FrontendEvent::RunIteration(p)) => {
+        FrontendEvent::RunIteration(p) => {
             let _ = app.emit(RUN_ITERATION, p);
         }
-        Some(FrontendEvent::RunWaiting(p)) => {
+        FrontendEvent::RunWaiting(p) => {
             let _ = app.emit(RUN_WAITING, p);
         }
-        Some(FrontendEvent::RunEnded(p)) => {
+        FrontendEvent::RunEnded(p) => {
             let _ = app.emit(RUN_ENDED, p);
         }
-        Some(FrontendEvent::RunFeed(p)) => {
+        FrontendEvent::RunFeed(p) => {
             let _ = app.emit(RUN_FEED, p);
         }
-        Some(FrontendEvent::RunQuestion(p)) => {
+        FrontendEvent::RunQuestion(p) => {
             let _ = app.emit(RUN_QUESTION, p);
         }
-        None => {}
     }
 }
 
@@ -670,17 +724,23 @@ fn send_plan_chat(
         Some(project.clone()),
         Message::Chat(ChatPayload {
             text,
-            cwd: project,
+            cwd: project.clone(),
             claude_path,
             resume,
         }),
     );
+    // Track the turn before sending so a fast reply cannot finish it first; a
+    // failed send untracks it (ADR-014: a crash fails tracked turns).
+    state.sessions.chat_started(&project);
     let guard = state.supervisor.lock().map_err(|e| e.to_string())?;
-    guard
+    let sent = guard
         .as_ref()
-        .ok_or("the agent sidecar is not running")?
-        .send(&env)
-        .map_err(|e| e.to_string())?;
+        .ok_or_else(|| "the agent sidecar is not running".to_string())
+        .and_then(|sup| sup.send(&env));
+    if let Err(e) = sent {
+        state.sessions.chat_ended(&project);
+        return Err(e);
+    }
     Ok(user_message)
 }
 
@@ -1029,6 +1089,7 @@ pub fn run() {
                 supervisor: Mutex::new(None),
                 pending: Arc::new(Mutex::new(HashMap::new())),
                 run_seq: Arc::new(Mutex::new(HashMap::new())),
+                sessions: Arc::new(crash::Sessions::default()),
             });
             Ok(())
         })
@@ -1161,7 +1222,7 @@ mod tests {
         let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("plan-chat.jsonl")]);
         let sup = Supervisor::start(config, move |event| {
             if let SupervisorEvent::Message(env) = event {
-                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, &run_seq_cb, env) {
+                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, &run_seq_cb, &crash::Sessions::default(), env) {
                     if matches!(ev, FrontendEvent::Done(_)) {
                         *done_cb.lock().unwrap() = true;
                     }
@@ -1216,6 +1277,7 @@ mod tests {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "r1",
                 Some(project.clone()),
@@ -1226,6 +1288,7 @@ mod tests {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "r1",
                 Some(project.clone()),
@@ -1251,6 +1314,7 @@ mod tests {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "turn-42",
                 Some(project.clone()),
@@ -1305,6 +1369,7 @@ mod runs {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new("run-1", Some(project.clone()), Message::RunStarted),
         );
         assert!(matches!(started, Some(FrontendEvent::RunStarted(ref e)) if e.project == project));
@@ -1313,6 +1378,7 @@ mod runs {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1332,6 +1398,7 @@ mod runs {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1357,6 +1424,7 @@ mod runs {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1391,6 +1459,7 @@ mod runs {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new("run-1", Some(project.clone()), Message::RunStarted),
         );
 
@@ -1398,6 +1467,7 @@ mod runs {
             &store,
             &pending,
             &run_seq,
+            &crash::Sessions::default(),
             Envelope::new(
                 "run-1",
                 Some(project.clone()),
@@ -1446,7 +1516,7 @@ mod runs {
         let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("run-loop.jsonl")]);
         let sup = Supervisor::start(config, move |event| {
             if let SupervisorEvent::Message(env) = event {
-                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, &run_seq_cb, env) {
+                if let Some(ev) = apply_sidecar_message(&store_cb, &pending_cb, &run_seq_cb, &crash::Sessions::default(), env) {
                     let tag = match ev {
                         FrontendEvent::RunStarted(_) => "started".to_string(),
                         FrontendEvent::RunIteration(i) => {
@@ -1499,6 +1569,101 @@ mod runs {
             ],
             "the full run lifecycle reached the host in order"
         );
+    }
+
+    /// AC (ADR-014): the sidecar crashes mid-run (fake `run-crash.jsonl`: takes
+    /// the lock, reports its claude process, exits 1). The frontend gets
+    /// `run-ended` with the crash reason naming the iteration log, the in-flight
+    /// plan turn fails, the run's claude process is killed, and the stale
+    /// `files/loop.pid` is gone so Start/Resume is enabled again.
+    #[test]
+    fn a_sidecar_crash_mid_run_ends_the_run_with_an_error() {
+        let dir = std::env::temp_dir().join(format!("specloop-crash-run-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        let project = dir.to_string_lossy().into_owned();
+
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let run_seq: Arc<Mutex<HashMap<String, i32>>> = Arc::new(Mutex::new(HashMap::new()));
+        let sessions = Arc::new(crash::Sessions::default());
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let killed: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let (store_cb, pending_cb, run_seq_cb, sessions_cb, events_cb, killed_cb) = (
+            Arc::clone(&store),
+            Arc::clone(&pending),
+            Arc::clone(&run_seq),
+            Arc::clone(&sessions),
+            Arc::clone(&events),
+            Arc::clone(&killed),
+        );
+        let config = SpawnConfig::new(node_path(), vec![fake_sidecar(), scenario("run-crash.jsonl")]);
+        let sup = Supervisor::start(config, move |event| {
+            let kill = |pid: u32| killed_cb.lock().unwrap().push(pid);
+            for ev in handle_supervisor_event(&store_cb, &pending_cb, &run_seq_cb, &sessions_cb, event, &kill) {
+                let tag = match ev {
+                    FrontendEvent::Delta(d) => format!("chat-delta:{}", d.text),
+                    FrontendEvent::Error(e) => format!("chat-error:{}", e.message.unwrap_or_default()),
+                    FrontendEvent::RunStarted(_) => "started".to_string(),
+                    FrontendEvent::RunIteration(i) => format!("iter-start:{}", i.iteration),
+                    FrontendEvent::RunEnded(e) => format!("ended:{}", e.reason.unwrap_or_default()),
+                    _ => "other".to_string(),
+                };
+                events_cb.lock().unwrap().push(tag);
+            }
+        });
+        let wait_for = |pred: &dyn Fn(&[String]) -> bool| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(10) {
+                if pred(&events.lock().unwrap()) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+
+        // A plan turn starts streaming (tracked as send_plan_chat does) …
+        std::thread::sleep(Duration::from_millis(300));
+        sessions.chat_started(&project);
+        sup.send(&Envelope::new(
+            req_id(),
+            Some(project.clone()),
+            Message::Chat(ChatPayload { text: "hi".into(), cwd: project.clone(), ..Default::default() }),
+        ))
+        .unwrap();
+        assert!(wait_for(&|e| e.iter().any(|t| t.starts_with("chat-delta"))), "the turn streams");
+
+        // … then a run starts and the sidecar crashes under it.
+        sup.send(&Envelope::new(
+            req_id(),
+            Some(project.clone()),
+            Message::RunStart(RunStartPayload {
+                cwd: project.clone(),
+                claude_path: "/usr/bin/claude".to_string(),
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+        assert!(wait_for(&|e| e.iter().any(|t| t.starts_with("ended:"))), "the run ends");
+
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                "chat-delta:thinking".to_string(),
+                "started".to_string(),
+                "iter-start:1".to_string(),
+                format!("chat-error:{} — the turn was lost. Send it again.", crash::CRASH_REASON),
+                "ended:Agent process crashed — see files/logs/20261206-101000-iter1.jsonl".to_string(),
+            ]
+        );
+        assert_eq!(*killed.lock().unwrap(), vec![987654], "the run's claude process is killed");
+        assert!(!dir.join("files/loop.pid").exists(), "the dead sidecar's lock is removed");
+        assert_eq!(external_loop_holder(project.clone()), None, "Start/Resume is not held back");
+
+        drop(sup);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `external_loop_holder` reads a live PID from `files/loop.pid` (a CLI loop)

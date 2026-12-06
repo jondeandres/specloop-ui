@@ -49,6 +49,7 @@ type FakeControls = {
   setWorkspaceOverride: (path: string, ws: unknown) => void;
   getFixtureWorkspace: (path: string) => unknown;
   emitWorkspaceChanged: (path: string) => Promise<void>;
+  emitSidecarCrash: (project: string, reason: string) => Promise<void>;
 };
 
 function fake(page: Page) {
@@ -72,6 +73,11 @@ function fake(page: Page) {
       ),
     emitWorkspaceChanged: (p: string) =>
       page.evaluate((path) => (window as unknown as W).__fakeBackend.emitWorkspaceChanged(path), p),
+    emitSidecarCrash: (project: string, reason: string) =>
+      page.evaluate(
+        ([p, r]) => (window as unknown as W).__fakeBackend.emitSidecarCrash(p, r),
+        [project, reason] as [string, string],
+      ),
   };
 }
 
@@ -262,4 +268,35 @@ test("[T030] the question card and open-questions panel have no serious a11y iss
   await page.getByTestId("loop-resume").click();
   await expect(page.getByTestId("run-question")).toBeVisible();
   await expectNoSeriousA11yIssues(page);
+});
+
+test("[T035] a sidecar crash mid-run ends the run with an error, clears the question, and re-enables Resume", async ({
+  page,
+}) => {
+  // A run pauses on a question; the sidecar then dies under it (ADR-014).
+  await fake(page).setNextRun([
+    { kind: "started" },
+    { kind: "iteration", iteration: 1 },
+    { kind: "run-question", id: "rq-1", questions: [PICK] },
+  ]);
+  await openImpl(page, "in-progress");
+  await page.getByTestId("loop-resume").click();
+  await expect(page.getByTestId("run-question")).toBeVisible();
+  const rail = page.getByTestId("project-rail-item").filter({ hasText: "in-progress" });
+  await expect(rail).toHaveAttribute("data-waiting", "true");
+
+  const reason = "Agent process crashed — see files/logs/20261206-101000-iter1.jsonl";
+  await fake(page).emitSidecarCrash(fixturePath("in-progress"), reason);
+
+  // Error banner naming the iteration log; the question and waiting flag are gone.
+  const banner = page.getByTestId("loop-stopped");
+  await expect(banner).toContainText("Loop error.");
+  await expect(banner).toContainText(reason);
+  await expect(page.getByRole("alert")).toContainText(reason);
+  await expect(page.getByTestId("run-question")).toHaveCount(0);
+  await expect(rail).not.toHaveAttribute("data-waiting", "true");
+
+  // Not resumed automatically: Resume is offered and enabled.
+  await expect(page.getByTestId("loop-resume")).toBeEnabled();
+  await expect(page.getByText(/Running · iteration/)).toHaveCount(0);
 });

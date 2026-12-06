@@ -109,3 +109,43 @@ describe("one loop iteration", () => {
     expect(recorded.some((m) => m.type === "error")).toBe(true);
   });
 });
+
+describe("reporting the iteration's claude process (ADR-014)", () => {
+  const ctx = (extra: object) => ({
+    cwd: "/ws",
+    claudePath: "/usr/local/bin/claude",
+    permissionMode: "auto",
+    abortController: new AbortController(),
+    ...extra,
+  });
+
+  test("reports the claude child that appeared since the session started, with the log", async () => {
+    const reports: Array<[number | null, string]> = [];
+    const snapshots = [[11, 12], [11, 12, 77]];
+    await runIteration(
+      fakeQuery(recordedStream("run-next-iteration.jsonl")),
+      ctx({
+        listClaude: async () => snapshots.shift() ?? [],
+        onProcess: (pid: number | null, logPath: string) => reports.push([pid, logPath]),
+      }),
+      logOnlyWorkspace(),
+      "20261206-101000",
+      1,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reports).toEqual([[77, "files/logs/20261206-101000-iter1.jsonl"]]);
+  });
+
+  test("reports a null pid (still with the log) when the process cannot be listed", async () => {
+    const reports: Array<[number | null, string]> = [];
+    await runIteration(
+      fakeQuery(recordedStream("run-next-iteration.jsonl")),
+      ctx({ onProcess: (pid: number | null, logPath: string) => reports.push([pid, logPath]) }),
+      logOnlyWorkspace(),
+      "20261206-101000",
+      2,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reports).toEqual([[null, "files/logs/20261206-101000-iter2.jsonl"]]);
+  });
+});

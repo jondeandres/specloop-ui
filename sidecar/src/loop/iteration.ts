@@ -45,6 +45,18 @@ export interface IterationContext {
    * answer it mid-run, allows everything else. Omitted in tests that don't need it.
    */
   canUseTool?: CanUseToolFn;
+  /**
+   * Report the iteration's `claude` process and log (ADR-014), once its first
+   * message arrives, so the host can kill the orphan and name the log if the
+   * sidecar crashes. `pid` is `null` when it could not be found.
+   */
+  onProcess?: (pid: number | null, logPath: string) => void;
+  /**
+   * The sidecar's live `claude` child PIDs (real: a `ps` scan). Listed before
+   * the session starts and after its first message; the new one is this
+   * iteration's process. Omitted in tests → `pid` is reported as `null`.
+   */
+  listClaude?: () => Promise<number[]>;
 }
 
 /**
@@ -80,8 +92,14 @@ export async function runIteration(
   if (ctx.canUseTool) options.canUseTool = ctx.canUseTool;
 
   const chunks: string[] = [];
+  const before = ctx.listClaude ? await ctx.listClaude().catch(() => []) : [];
+  let reported = false;
   try {
     for await (const message of query({ prompt, options })) {
+      if (!reported && ctx.onProcess) {
+        reported = true;
+        void reportProcess(ctx, before, logPath);
+      }
       // Record the raw message first, so a crash mid-iteration still leaves the
       // stream up to that point on disk (ADR-011: the log path is reported on error).
       workspace.appendLog(logPath, JSON.stringify(message));
@@ -100,6 +118,16 @@ export async function runIteration(
     return { ok: false, output: [...chunks, error].join("\n"), error, logPath };
   }
   return { ok: true, output: chunks.join("\n"), logPath };
+}
+
+/** Find the `claude` child that appeared since `before` and report it (ADR-014). */
+async function reportProcess(ctx: IterationContext, before: number[], logPath: string): Promise<void> {
+  let pid: number | null = null;
+  if (ctx.listClaude) {
+    const after = await ctx.listClaude().catch(() => []);
+    pid = after.find((p) => !before.includes(p)) ?? null;
+  }
+  ctx.onProcess?.(pid, logPath);
 }
 
 /**
