@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "pnpm build && pnpm --filter sidecar bundle"
+  },
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "resources": {
+      "../sidecar/bundle/index.mjs": "sidecar/index.mjs"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "12.0"
+    }
+  }
+}

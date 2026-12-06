@@ -68,7 +68,9 @@ When every task passes, the project closes with a pull request that lists the re
 
 ## Get started
 
-You'll need **macOS**, **Node.js 20+**, **Rust**, and **[Claude Code](https://docs.anthropic.com/en/docs/claude-code) 2.1.337+** with the **[Specloop plugin](https://github.com/jondeandres/specloop)** installed.
+You'll need **macOS** on Apple Silicon, **Node.js 20+**, and **[Claude Code](https://docs.anthropic.com/en/docs/claude-code) 2.1.337+** with the **[Specloop plugin](https://github.com/jondeandres/specloop)** installed.
+
+**Download** the latest `.dmg` from [Releases](https://github.com/jondeandres/specloop-ui/releases/latest), or **build from source** (also needs Rust):
 
 ```bash
 git clone git@github.com:jondeandres/specloop-ui.git

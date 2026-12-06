@@ -68,8 +68,43 @@ docs/ui/        Design tokens and the visual prototype
 corepack enable
 pnpm install
 pnpm tauri dev               # run in development
-pnpm tauri build --debug     # debug app bundle (omit --debug for release)
+pnpm tauri build --debug     # debug app bundle
+pnpm release:build           # release bundle, as published (Apple Silicon, sidecar bundled)
 ```
+
+In development the app starts the sidecar from `sidecar/dist/index.js`. Release builds
+use `src-tauri/tauri.release.conf.json`, which bundles the sidecar into one file
+(`pnpm --filter sidecar bundle` → `sidecar/bundle/index.mjs`, esbuild) and ships it as an
+app resource. At runtime the app prefers that resource; `SPECLOOP_SIDECAR_ENTRY` overrides
+both (the smoke test uses it to exercise the bundle).
+
+## Releasing
+
+Releases are cut by hand with the **Release** workflow (`.github/workflows/release.yml`):
+Actions → Release → *Run workflow* on `main`, or `gh workflow run release.yml`. Tick
+*dry run* to build and preview the notes without publishing.
+
+The workflow:
+
+1. Picks the next version, `YYYY.MM.X` (calendar versioning; `X` counts the releases of
+   that month, starting at 1). The git tag and release use that form; the app's semver
+   version drops the month's leading zero (`2027.01.2` → `2027.1.2`).
+2. Collects the commits since the previous release tag and groups them into Features
+   (`[Txxx]` task commits, `feat:`), Fixes, Documentation and Other changes.
+3. Prepends that section to `CHANGELOG.md` and sets the version in `package.json` and
+   `src-tauri/tauri.conf.json`.
+4. Builds the app for Apple Silicon (`pnpm release:build`) on a macOS runner.
+5. Commits `release: <version>` to `main`, tags it, and publishes a GitHub release with the
+   `.dmg`, a zipped `.app` and `SHA256SUMS.txt`. If `main` moved during the build, the push
+   fails and nothing is published.
+
+The logic lives in `scripts/release/` (unit-tested in `pnpm test:all`); run
+`node scripts/release/prepare.mjs` locally to preview, then discard the changes.
+
+Builds are ad-hoc signed and **not notarized**: on first launch macOS asks the user to
+confirm (right-click → Open, or `xattr -dr com.apple.quarantine "/Applications/Specloop UI.app"`).
+The release notes say so. Developer ID signing and notarization can be added later through
+Tauri's `APPLE_*` environment variables as repository secrets.
 
 ## Testing
 

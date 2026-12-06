@@ -14,7 +14,8 @@
     "test:unit": "vitest run",
     "test:e2e": "VITE_E2E=1 pnpm build && E2E_PREBUILT=1 playwright test",
     "test:all": "bash scripts/test-all.sh",
-    "test:smoke": "pnpm --filter sidecar build && node scripts/smoke.mjs"
+    "test:smoke": "pnpm --filter sidecar build && node scripts/smoke.mjs",
+    "release:build": "tauri build --config src-tauri/tauri.release.conf.json --target aarch64-apple-darwin"
   },
   "dependencies": {
     "@fontsource/inter": "^5",
