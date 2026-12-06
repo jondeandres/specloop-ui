@@ -1,0 +1,116 @@
+name: Release
+
+# Run by hand from the Actions tab (or `gh workflow run release.yml`).
+# Builds the macOS app for Apple Silicon, versions it YYYY.MM.X (X counts the
+# releases of that month), prepends the changes since the previous release to
+# CHANGELOG.md, and publishes a GitHub release with the .dmg and a zipped .app.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build and preview the notes, but do not commit, tag or publish"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: macos-14 # Apple Silicon
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      BUNDLE_DIR: ${{ github.workspace }}/target/aarch64-apple-darwin/release/bundle
+    steps:
+      - name: Releases are cut from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run the release workflow on main (got ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history and tags for the version and the changelog
+
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> ../target
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare version and changelog
+        id: prep
+        run: node scripts/release/prepare.mjs
+
+      - name: Build the app
+        run: pnpm release:build
+
+      - name: Collect artifacts
+        id: artifacts
+        env:
+          TAG: ${{ steps.prep.outputs.tag }}
+          DMG_NAME: ${{ steps.prep.outputs.dmg_name }}
+        run: |
+          mkdir -p dist-release
+          dmg=$(ls "$BUNDLE_DIR"/dmg/*.dmg | head -n 1)
+          cp "$dmg" "dist-release/$DMG_NAME"
+          ditto -c -k --keepParent "$BUNDLE_DIR/macos/Specloop UI.app" "dist-release/Specloop-UI_${TAG}_aarch64.app.zip"
+          (cd dist-release && shasum -a 256 * > SHA256SUMS.txt)
+          ls -la dist-release
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.prep.outputs.tag }}
+          NOTES: ${{ steps.prep.outputs.notes_file }}
+        run: |
+          {
+            echo "# Specloop UI ${TAG}"
+            echo
+            cat "$NOTES"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build (dry run)
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: specloop-ui-${{ steps.prep.outputs.tag }}
+          path: dist-release/
+
+      - name: Commit changelog, tag and publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.prep.outputs.tag }}
+          NOTES: ${{ steps.prep.outputs.notes_file }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md package.json src-tauri/tauri.conf.json
+          git commit -m "release: ${TAG}"
+          git tag -a "$TAG" -m "Specloop UI ${TAG}"
+          # Fails (and publishes nothing) if main moved during the build.
+          git push origin HEAD:main
+          git push origin "$TAG"
+          gh release create "$TAG" dist-release/* \
+            --title "Specloop UI ${TAG}" \
+            --notes-file "$NOTES" \
+            --verify-tag \
+            --latest

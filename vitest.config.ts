@@ -25,6 +25,14 @@ export default defineConfig({
       },
       {
         test: {
+          name: "release",
+          root: ".",
+          environment: "node",
+          include: ["scripts/**/*.test.mjs"],
+        },
+      },
+      {
+        test: {
           name: "contract",
           root: ".",
           environment: "node",
