@@ -117,6 +117,9 @@ function MermaidDiagram({ source, theme }: { source: string; theme: ResolvedThem
       securityLevel: "strict",
       theme: theme === "dark" ? "dark" : "neutral",
       fontFamily: "Inter, system-ui, sans-serif",
+      // Without this Mermaid appends its "Syntax error in text" SVG to <body>,
+      // which makes the whole document scroll (R5/R12, task 039).
+      suppressErrorRendering: true,
     });
     mermaid
       .render(idRef.current, source)
@@ -126,6 +129,11 @@ function MermaidDiagram({ source, theme }: { source: string; theme: ResolvedThem
         if (ref.current) ref.current.innerHTML = svg;
       })
       .catch((e: unknown) => {
+        // Drop any temporary node Mermaid left behind for this id (its measuring
+        // div `d<id>` / iframe `i<id>`, or the svg itself) so nothing stays in <body>.
+        for (const tmp of [`d${idRef.current}`, `i${idRef.current}`, idRef.current]) {
+          document.getElementById(tmp)?.remove();
+        }
         if (cancelled) return;
         if (ref.current) ref.current.innerHTML = "";
         // Keep the header to one line (prototype S5): Mermaid's message can be a

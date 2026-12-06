@@ -159,7 +159,7 @@ export default function AppShell({
         </div>
       </nav>
 
-      <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]">{main}</div>
+      <div data-testid="app-main" className="grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">{main}</div>
     </div>
   );
 }

@@ -209,9 +209,13 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
       className="contents"
     >
       <header className="flex h-[var(--header-h)] items-center gap-4 border-b border-border px-4">
-        <div className="flex flex-col leading-tight">
-          <b className="font-semibold">{project.name}</b>
-          <small className="font-mono text-[11px] text-text-3">{project.path}</small>
+        {/* min-w-0 + truncate: a long name/path must not push the header past
+            the 980px minimum window (R12, task 039). */}
+        <div className="flex min-w-0 flex-col leading-tight">
+          <b className="truncate font-semibold">{project.name}</b>
+          <small className="truncate font-mono text-[11px] text-text-3" title={project.path}>
+            {project.path}
+          </small>
         </div>
         <Tabs.List aria-label="Sections" className="flex h-full gap-0.5">
           {SECTIONS.map((s) => (
