@@ -378,6 +378,8 @@ const ProjectShell = forwardRef<ProjectShellHandle, {
         <ImplementationSection
           state={run.state}
           tasks={workspace?.tasks ?? []}
+          summary={workspace?.summary ?? null}
+          specChanges={workspace?.spec_changes ?? []}
           openQuestions={workspace?.summary.open_questions ?? []}
           lastSignal={workspace?.summary.last_signal ?? null}
           onAnswer={(id, answers) => void run.answer(id, answers)}

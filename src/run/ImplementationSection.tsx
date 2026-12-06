@@ -16,10 +16,13 @@ import AgentQuestion from "../components/AgentQuestion";
 import { StatusIcon } from "../components/status/StatusPill";
 import { statusKeyForTask } from "../components/status/statusMap";
 import { runBanner } from "./control";
+import StatusPanel from "./StatusPanel";
 import type { FeedEntry } from "../ipc/client";
 import type { Task } from "../ipc/types/Task";
 import type { OpenQuestion } from "../ipc/types/OpenQuestion";
 import type { LoopSignal } from "../ipc/types/LoopSignal";
+import type { SpecChange } from "../ipc/types/SpecChange";
+import type { StatusSummary } from "../ipc/types/StatusSummary";
 import type { StatusKey } from "../components/status/statusMap";
 import type { RunState } from "./useRun";
 
@@ -48,6 +51,19 @@ const KIND_ICON: Record<string, LucideIcon> = {
   question: CircleHelp,
   answer: CornerDownRight,
   tool: Wrench,
+};
+
+/** An empty status summary, shown while the workspace is still loading. */
+const EMPTY_SUMMARY: StatusSummary = {
+  counts: { todo: 0, in_progress: 0, done: 0, blocked: 0, obsolete: 0, checkpoint: 0, other: 0 },
+  done: 0,
+  total: 0,
+  current_task: null,
+  last_signal: null,
+  last_reason: null,
+  open_questions: [],
+  unsynced_changes: 0,
+  pull_requests: [],
 };
 
 /** `HH:MM` from an ISO timestamp, for the feed's time column. */
@@ -156,10 +172,15 @@ function groupFeed(feed: FeedEntry[]): FeedGroup[] {
  *   - after BLOCKED / NEEDS_HUMAN, the open questions from `tasks/progress.yaml`
  *     as cards with a "Resolve" button that starts an unblock session (S7d).
  * The feed is loaded from SQLite on open and appended live as a run streams (R8).
+ *
+ * To the right sits the project status panel (R10, prototype S7b/S7e), a
+ * read-only summary of `tasks/progress.yaml` + `docs/spec-changes.yaml`.
  */
 export default function ImplementationSection({
   state,
   tasks,
+  summary,
+  specChanges = [],
   openQuestions = [],
   lastSignal = null,
   onAnswer,
@@ -167,6 +188,10 @@ export default function ImplementationSection({
 }: {
   state: RunState;
   tasks: Task[];
+  /** The computed status summary for the right-hand panel (R10); null while loading. */
+  summary: StatusSummary | null;
+  /** All spec changes; the panel shows the unsynced ones as pending (R10). */
+  specChanges?: SpecChange[];
   /** Open questions from `tasks/progress.yaml` (R9, S7d), unresolved only. */
   openQuestions?: OpenQuestion[];
   /** The persisted last loop signal from `progress.yaml`, for the Resolve gate. */
@@ -177,6 +202,7 @@ export default function ImplementationSection({
   onResolve?: () => void;
 }) {
   const banner = state.ended ? runBanner(state.ended) : null;
+  const panelSummary = summary ?? EMPTY_SUMMARY;
   const groups = groupFeed(state.feed);
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const current = state.currentTask ? byId.get(state.currentTask) : undefined;
@@ -196,7 +222,9 @@ export default function ImplementationSection({
     (blockedSignal === "BLOCKED" || blockedSignal === "NEEDS_HUMAN");
 
   return (
-    <div className="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_var(--sidepanel-w)]">
+      {/* The feed column (banner, current-task strip, feed + question area). */}
+      <div className="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
       {banner ? (
         <div
           role={state.ended?.error ? "alert" : "status"}
@@ -283,6 +311,9 @@ export default function ImplementationSection({
           <OpenQuestions questions={openQuestions} resolving={state.resolving} onResolve={onResolve} />
         ) : null}
       </div>
+      </div>
+
+      <StatusPanel summary={panelSummary} specChanges={specChanges} />
     </div>
   );
 }
