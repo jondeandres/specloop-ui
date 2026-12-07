@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "reac
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import DocOutline from "./outline/DocOutline";
+import { useDocOutline } from "./outline/useDocOutline";
 import { useTheme, type ResolvedTheme } from "./theme/ThemeProvider";
 
 /**
@@ -18,6 +20,9 @@ import { useTheme, type ResolvedTheme } from "./theme/ThemeProvider";
  * ProjectShell, which refetches on `workspace-changed`, so an external edit to
  * docs/design.md re-renders the view. Diagrams re-render when the theme changes
  * so their colours track the active theme (R12).
+ *
+ * With a design present, an outline rail of its H1–H3 headings sits left of the
+ * document (R3, ADR-003); see `ArchitectureDoc`.
  */
 export default function ArchitectureView({
   designMarkdown,
@@ -27,8 +32,6 @@ export default function ArchitectureView({
   /** Switch to Chat and ask the agent to produce the design (R5 empty state). */
   onAskForDesign: () => void;
 }) {
-  const { resolved } = useTheme();
-
   if (!designMarkdown) {
     return (
       <div className="empty" data-testid="arch-empty">
@@ -50,30 +53,60 @@ export default function ArchitectureView({
     );
   }
 
+  return <ArchitectureDoc designMarkdown={designMarkdown} />;
+}
+
+/**
+ * The rendered design (R3): `.arch` is a `rail | content` grid. The content
+ * column (Read-only header + `.doc`) is the scroll container the outline hook
+ * tracks; the `.doc` is its heading source. Mounted only when a design exists,
+ * so the hook's scroll listener attaches to a live container. Positions are read
+ * at click time, so diagrams rendering above a heading never skew a jump.
+ */
+function ArchitectureDoc({ designMarkdown }: { designMarkdown: string }) {
+  const { resolved } = useTheme();
+  const scrollRef = useRef<HTMLElement>(null);
+  const docRef = useRef<HTMLDivElement>(null);
+  const outline = useDocOutline(scrollRef, docRef, designMarkdown);
+
   return (
-    <article className="arch" data-testid="architecture-view">
-      <div className="arch-head">
-        <span
-          className="inline-flex items-center gap-1.5 rounded-sm bg-bg-muted px-2 py-0.5 text-xs font-medium text-text-2"
-          data-testid="arch-readonly"
-        >
-          <Lock size={13} aria-hidden="true" />
-          Read-only
-        </span>
-      </div>
-      <div className="doc">
-        <Markdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            code(props) {
-              return <CodeOrMermaid {...props} theme={resolved} />;
-            },
-          }}
-        >
-          {designMarkdown}
-        </Markdown>
-      </div>
-    </article>
+    <div
+      className={outline.tree.length > 0 ? "arch has-outline" : "arch"}
+      data-testid="architecture-view"
+    >
+      <DocOutline
+        tree={outline.tree}
+        activeKey={outline.activeKey}
+        collapsed={outline.collapsed}
+        onToggle={outline.toggle}
+        onSelect={outline.scrollTo}
+      />
+      {/* Focusable so keyboard users can scroll the document (axe
+          scrollable-region-focusable) after jumping to a section from the rail. */}
+      <article ref={scrollRef} className="arch-main" data-testid="arch-scroll" tabIndex={0}>
+        <div className="arch-head">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-sm bg-bg-muted px-2 py-0.5 text-xs font-medium text-text-2"
+            data-testid="arch-readonly"
+          >
+            <Lock size={13} aria-hidden="true" />
+            Read-only
+          </span>
+        </div>
+        <div ref={docRef} className="doc">
+          <Markdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              code(props) {
+                return <CodeOrMermaid {...props} theme={resolved} />;
+              },
+            }}
+          >
+            {designMarkdown}
+          </Markdown>
+        </div>
+      </article>
+    </div>
   );
 }
 

@@ -228,6 +228,80 @@ body {
   overflow: hidden; /* the .doc column scrolls internally, not the whole grid */
   position: relative; /* anchors the S3 selection popover and the comment tray */
 }
+/* Outline rail (R1/R2): a left column listing the document's H1–H3 headings.
+   It scrolls on its own and is never part of a text selection. Token-only. */
+.spec.has-outline {
+  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--sidepanel-w);
+}
+.spec.has-outline .tray {
+  left: calc(var(--rail-w) + var(--sp-4));
+}
+.outline {
+  overflow: auto;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-subtle);
+  padding: var(--sp-4) var(--sp-2);
+  font-size: var(--fs-sm);
+  user-select: none;
+}
+.outline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.outline-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.outline-l2 {
+  padding-left: var(--sp-3);
+}
+.outline-l3 {
+  padding-left: var(--sp-6);
+}
+.outline-toggle,
+.outline-spacer {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.outline-toggle {
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+}
+.outline-toggle:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+.outline-link {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 3px 6px;
+  border-radius: var(--r-md);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outline-link:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+.outline-link[aria-current] {
+  background: var(--accent-subtle);
+  color: var(--text);
+  font-weight: var(--fw-medium);
+}
+.outline-toggle:focus-visible,
+.outline-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
 .doc {
   overflow: auto;
   padding: var(--sp-6) var(--sp-10) 80px;
@@ -354,8 +428,19 @@ body {
    that scroll sideways, and a failed block shows a red error header + its source.
    Token-only (raw-colour scan covers src/). */
 .arch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   height: 100%;
+  min-height: 0;
+  overflow: hidden; /* the content column scrolls, so the outline rail stays put */
+}
+/* Outline rail (R3): same .outline styles as the Spec view, left of the content. */
+.arch.has-outline {
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+}
+.arch-main {
   overflow: auto;
+  min-height: 0;
   padding: var(--sp-6) var(--sp-8) var(--sp-8);
 }
 .arch-head {
