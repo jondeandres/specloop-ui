@@ -12,7 +12,7 @@ import { fixturePath } from "./fixture-paths";
 // has nested and duplicate headings, markup in a heading, an H4, `#` lines inside
 // fenced code and mermaid blocks, and enough content to scroll.
 
-type Workspace = { spec_markdown: string | null; [k: string]: unknown };
+type Workspace = { spec_markdown?: string | null; design_markdown?: string | null; [k: string]: unknown };
 
 type FakeControls = {
   resetFakeBackend: () => void;
@@ -439,4 +439,252 @@ test("[T001] comments work with the rail present and never quote outline text", 
   const message = page.getByTestId("chat-user").first();
   await expect(message).toContainText(quote);
   await expect(message).toContainText("Edited body");
+});
+
+// --- Outline in the Architecture view (R3, task 002) -----------------------------
+// The `in-progress` workspace is served with tests/fixtures/outline/design.md as
+// its docs/design.md: nested headings, an H4, four mermaid blocks (three valid,
+// one failing) with `#` lines inside mermaid and bash blocks, and enough content
+// to scroll. The content column (`arch-scroll`) is the scroll container.
+
+const OUTLINE_DESIGN = readFileSync(resolve("tests/fixtures/outline/design.md"), "utf8");
+
+const ARCH_ENTRIES = [
+  ["Outline Fixture Design", "1"],
+  ["Context", "2"],
+  ["Goals", "3"],
+  ["Components", "2"],
+  ["Outline module", "3"],
+  ["Views", "3"],
+  ["Decisions", "2"],
+  ["Appendix", "1"],
+  ["Glossary", "2"],
+];
+
+/** Serve `markdown` as the in-progress workspace's design, open it and go to Plan › Architecture. */
+async function openArch(page: Page, markdown: string | null = OUTLINE_DESIGN): Promise<void> {
+  await page.evaluate(
+    ([p, md]) => {
+      const f = (window as unknown as { __fakeBackend: FakeControls }).__fakeBackend;
+      f.resetFakeBackend();
+      f.setWorkspaceOverride(p!, { ...f.getFixtureWorkspace(p!)!, design_markdown: md });
+      f.setNextFolderPick(p!);
+    },
+    [PATH, markdown] as const,
+  );
+  await page.getByRole("button", { name: "Open project" }).first().click();
+  await page.getByTestId("plan-tab-arch").click();
+}
+
+async function changeDesignOnDisk(page: Page, markdown: string): Promise<void> {
+  await page.evaluate(
+    ([p, md]) => {
+      const f = (window as unknown as { __fakeBackend: FakeControls }).__fakeBackend;
+      f.setWorkspaceOverride(p, { ...f.getFixtureWorkspace(p)!, design_markdown: md });
+      void f.emitWorkspaceChanged(p);
+    },
+    [PATH, markdown] as const,
+  );
+}
+
+const archScroll = (page: Page) => page.getByTestId("arch-scroll");
+
+/** Wait until every valid diagram is drawn and the failing one shows its error. */
+async function diagramsRendered(page: Page): Promise<void> {
+  await expect(page.getByTestId("mermaid-diagram").locator("svg")).toHaveCount(3);
+  await expect(page.getByTestId("mermaid-error")).toHaveCount(1);
+}
+
+function archHeading(page: Page, text: string): Locator {
+  return archScroll(page)
+    .locator(".doc")
+    .locator("h1, h2, h3")
+    .filter({ hasText: new RegExp(`^${reEscape(text)}$`) });
+}
+
+async function archOffset(page: Page, h: Locator): Promise<number> {
+  const [hb, sb] = await Promise.all([h.boundingBox(), archScroll(page).boundingBox()]);
+  return hb!.y - sb!.y;
+}
+
+async function archScrollHeadingTo(page: Page, h: Locator, delta: number): Promise<void> {
+  const off = await archOffset(page, h);
+  await archScroll(page).evaluate((el, d) => el.scrollTo({ top: el.scrollTop + d }), off - delta);
+}
+
+test("[T002] Architecture: outline lists H1–H3 nested, left of the doc; diagrams add no entries", async ({
+  page,
+}) => {
+  await openArch(page);
+  await diagramsRendered(page);
+
+  const nav = outline(page);
+  await expect(nav).toBeVisible();
+  await expect(entries(page)).toHaveText(ARCH_ENTRIES.map(([t]) => t));
+  const levels = await nav
+    .getByTestId("outline-item")
+    .evaluateAll((lis) => lis.map((li) => li.getAttribute("data-level")));
+  expect(levels).toEqual(ARCH_ENTRIES.map(([, l]) => l));
+  await expect(nav).not.toContainText("Deep H4 heading");
+  await expect(nav).not.toContainText("mermaid line");
+  await expect(nav).not.toContainText("not a heading");
+
+  // Mermaid still renders as before: the failing block shows its source, `#` line included.
+  await expect(page.getByTestId("mermaid-error")).toContainText("# mermaid line in a broken diagram");
+
+  // Nesting and indentation.
+  const components = nav
+    .locator('li[data-level="2"]')
+    .filter({ has: page.getByRole("button", { name: "Components", exact: true }) });
+  await expect(components.getByTestId("outline-entry")).toHaveText(["Components", "Outline module", "Views"]);
+  const x = async (t: string) => (await entry(page, t).boundingBox())!.x;
+  expect(await x("Context")).toBeGreaterThan(await x("Outline Fixture Design"));
+  expect(await x("Goals")).toBeGreaterThan(await x("Context"));
+
+  // Layout: rail | content column (Read-only header + doc).
+  const [rail, content] = await Promise.all([nav.boundingBox(), archScroll(page).boundingBox()]);
+  expect(rail!.x + rail!.width).toBeLessThanOrEqual(content!.x + 1);
+  await expect(archScroll(page).getByTestId("arch-readonly")).toBeVisible();
+});
+
+test("[T002] Architecture: clicking an entry below rendered diagrams puts its heading at the top", async ({
+  page,
+}) => {
+  await openArch(page);
+  await diagramsRendered(page);
+  const railBefore = await outline(page).boundingBox();
+
+  for (const name of ["Views", "Decisions", "Outline module"]) {
+    await entry(page, name).click();
+    await expect.poll(() => archOffset(page, archHeading(page, name))).toBeCloseTo(0, 0);
+    await expect.poll(() => currentEntries(page)).toEqual([name]);
+  }
+  expect(await archScroll(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  // Only the content column scrolled: the rail did not move and is still visible.
+  expect(await outline(page).boundingBox()).toEqual(railBefore);
+  await expect(entry(page, "Outline Fixture Design")).toBeInViewport();
+});
+
+test("[T002] Architecture: active entry follows scrolling; collapse highlights the visible ancestor", async ({
+  page,
+}) => {
+  await openArch(page);
+  await diagramsRendered(page);
+  await expect.poll(() => currentEntries(page)).toEqual(["Outline Fixture Design"]);
+
+  await archScrollHeadingTo(page, archHeading(page, "Components"), 20);
+  await expect.poll(() => currentEntries(page)).toEqual(["Goals"]);
+  await archScrollHeadingTo(page, archHeading(page, "Components"), 0);
+  await expect.poll(() => currentEntries(page)).toEqual(["Components"]);
+
+  await archScrollHeadingTo(page, archHeading(page, "Views"), 0);
+  await expect.poll(() => currentEntries(page)).toEqual(["Views"]);
+
+  const toggles = outline(page).getByTestId("outline-toggle");
+  await expect(toggles).toHaveCount(4);
+  const compToggle = outline(page).getByRole("button", { name: "Sub-sections of Components" });
+  await compToggle.click();
+  await expect(compToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(entry(page, "Views")).toHaveCount(0);
+  await expect(archHeading(page, "Views")).toHaveCount(1);
+  await expect.poll(() => currentEntries(page)).toEqual(["Components"]);
+
+  await compToggle.click();
+  await expect.poll(() => currentEntries(page)).toEqual(["Views"]);
+
+  await archScroll(page).evaluate((el) => el.scrollTo({ top: 0 }));
+  await expect.poll(() => currentEntries(page)).toEqual(["Outline Fixture Design"]);
+});
+
+test("[T002] Architecture: an external design edit updates the outline and keeps collapse state", async ({
+  page,
+}) => {
+  await openArch(page);
+  await outline(page).getByRole("button", { name: "Sub-sections of Components" }).click();
+  await outline(page).getByRole("button", { name: "Sub-sections of Context" }).click();
+
+  const changed = OUTLINE_DESIGN.replace("## Context", "## Background").replace(
+    "## Decisions",
+    "## Added Section\n\nNew text.\n\n## Decisions",
+  );
+  await changeDesignOnDisk(page, changed);
+
+  await expect(entry(page, "Added Section")).toBeVisible();
+  await expect(entry(page, "Background")).toBeVisible();
+  await expect(entry(page, "Context")).toHaveCount(0);
+  await expect(
+    outline(page).getByRole("button", { name: "Sub-sections of Components" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(entry(page, "Views")).toHaveCount(0);
+  await expect(
+    outline(page).getByRole("button", { name: "Sub-sections of Background" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(entry(page, "Goals")).toBeVisible();
+});
+
+test("[T002] Architecture: entries and toggles work with Tab + Enter/Space", async ({ page }) => {
+  await openArch(page);
+  await diagramsRendered(page);
+
+  await outline(page).getByRole("button", { name: "Sub-sections of Outline Fixture Design" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(entry(page, "Outline Fixture Design")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(outline(page).getByRole("button", { name: "Sub-sections of Context" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(entry(page, "Context")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => archOffset(page, archHeading(page, "Context"))).toBeCloseTo(0, 0);
+  await expect(entry(page, "Context")).toHaveAttribute("aria-current", "location");
+
+  const compToggle = outline(page).getByRole("button", { name: "Sub-sections of Components" });
+  await compToggle.focus();
+  await page.keyboard.press("Space");
+  await expect(compToggle).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Enter");
+  await expect(compToggle).toHaveAttribute("aria-expanded", "true");
+
+  await entry(page, "Decisions").focus();
+  await page.keyboard.press("Space");
+  await expect.poll(() => archOffset(page, archHeading(page, "Decisions"))).toBeCloseTo(0, 0);
+});
+
+test("[T002] Architecture: no headings → no rail; missing design → empty state without rail", async ({
+  page,
+}) => {
+  await openArch(page, "Just a paragraph.\n\n#### Only an H4\n\n```mermaid\nflowchart LR\n  A --> B\n```\n");
+  await expect(page.getByTestId("architecture-view")).toContainText("Just a paragraph.");
+  await expect(page.getByTestId("mermaid-diagram").locator("svg")).toBeVisible();
+  await expect(outline(page)).toHaveCount(0);
+  await expect(page.getByTestId("architecture-view")).not.toHaveClass(/has-outline/);
+  const [view, content] = await Promise.all([
+    page.getByTestId("architecture-view").boundingBox(),
+    archScroll(page).boundingBox(),
+  ]);
+  expect(Math.abs(content!.x - view!.x)).toBeLessThan(1);
+  expect(Math.abs(content!.width - view!.width)).toBeLessThan(1);
+
+  await page.getByRole("button", { name: "All projects" }).click();
+  await openArch(page, null);
+  await expect(page.getByTestId("arch-empty")).toBeVisible();
+  await expect(page.getByTestId("arch-empty")).toContainText("No design yet");
+  await expect(outline(page)).toHaveCount(0);
+});
+
+test("[T002] the Architecture view with the outline passes axe in light and dark", async ({ page }) => {
+  for (const theme of ["light", "dark"] as const) {
+    await page.getByTestId("settings-open").click();
+    await page.getByTestId(`theme-${theme}`).click();
+    await page.getByRole("button", { name: "All projects" }).click();
+    await openArch(page);
+    await expect(outline(page)).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.getAttribute("data-theme")))
+      .toBe(theme);
+    await diagramsRendered(page);
+    await entry(page, "Decisions").click();
+    await outline(page).getByRole("button", { name: "Sub-sections of Components" }).click();
+    await expectNoSeriousA11yIssues(page, `architecture with outline (${theme})`);
+  }
 });
