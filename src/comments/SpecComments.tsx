@@ -10,6 +10,8 @@ import {
   updateComment as updateCommentIpc,
 } from "../ipc/client";
 import type { Comment } from "../ipc/types/Comment";
+import DocOutline from "../outline/DocOutline";
+import { useDocOutline } from "../outline/useDocOutline";
 import { anchorFromSelection, resolveAnchor, type Span } from "./anchor";
 import { formatCommentsMessage } from "./format";
 import { decorate, docText, selectionOffsets } from "./highlight";
@@ -37,7 +39,11 @@ export default function SpecComments({
   /** Post one chat message (the formatted comments) and switch to the Chat tab. */
   onSendToChat: (message: string) => void;
 }) {
+  const specRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  // The outline rail (R2): the article is both the scroll container and the
+  // heading source; the rail is its sibling so anchoring text is unaffected.
+  const outline = useDocOutline(articleRef, articleRef, specMarkdown);
   const [comments, setComments] = useState<Comment[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
@@ -123,7 +129,8 @@ export default function SpecComments({
     }
     const sel = el.ownerDocument.getSelection()!;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    const host = el.getBoundingClientRect();
+    // The popover is positioned inside .spec, which also holds the outline rail.
+    const host = (specRef.current ?? el).getBoundingClientRect();
     pending.current = offsets;
     setPopover({ x: rect.left - host.left, y: rect.top - host.top - 40 });
   }
@@ -193,11 +200,21 @@ export default function SpecComments({
   });
 
   return (
-    <div className="spec">
+    <div ref={specRef} className={outline.tree.length > 0 ? "spec has-outline" : "spec"}>
+      <DocOutline
+        tree={outline.tree}
+        activeKey={outline.activeKey}
+        collapsed={outline.collapsed}
+        onToggle={outline.toggle}
+        onSelect={outline.scrollTo}
+      />
       <article
         ref={articleRef}
         className="doc"
         data-testid="spec-view"
+        // Focusable so keyboard users can scroll the document (axe
+        // scrollable-region-focusable) after jumping to a section from the rail.
+        tabIndex={0}
         onMouseUp={onMouseUp}
       >
         <Markdown remarkPlugins={[remarkGfm]}>{specMarkdown}</Markdown>

@@ -7,7 +7,13 @@ import { describe, expect, it } from "vitest";
 // shared .btn/.input classes. This guards acceptance criterion 4 for the three
 // files the task names.
 
-const FILES = ["App.tsx", "ProjectShell.tsx", "SettingsPanel.tsx"];
+const FILES = [
+  "App.tsx",
+  "ProjectShell.tsx",
+  "SettingsPanel.tsx",
+  "outline/DocOutline.tsx",
+  "outline/useDocOutline.ts",
+];
 
 describe("restyled shell screens have no inline style objects", () => {
   for (const file of FILES) {
